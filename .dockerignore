@@ -1,6 +1,8 @@
 .git
 .github
 .kilo
+tmp
+node_modules
 .releaserc.json
 CHANGELOG.md
 README.md
