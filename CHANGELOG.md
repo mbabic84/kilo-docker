@@ -1,3 +1,9 @@
+## [3.97.2](https://github.com/mbabic84/kilo-docker/compare/v3.97.1...v3.97.2) (2026-12-03)
+
+### Bug Fixes
+
+* **session:** prefer exact workspace match over prefix ([e8df748](https://github.com/mbabic84/kilo-docker/commit/e8df74895fcb288b44aa0d18edd2c08ea0340886))
+
 ## [3.97.1](https://github.com/mbabic84/kilo-docker/compare/v3.97.0...v3.97.1) (2026-12-03)
 
 ### Bug Fixes
