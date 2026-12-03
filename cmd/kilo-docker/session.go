@@ -85,13 +85,17 @@ func showSessions(sessions []session) {
 	}
 }
 
-// resolveTarget converts a target (numeric index, container name, or workspace
-// name) to a container name. Resolution order:
+// resolveTarget converts a target (numeric index, container name, workspace
+// basename, or workspace path) to a container name. Resolution order:
 //  1. Numeric index (all digits) → index lookup
 //  2. Exact container name → return as-is
-//  3. Workspace basename (exact match) → return that session
+//  3. Exact workspace basename or full workspace path → return if unique
 //  4. Workspace basename prefix match → return if unique, error if ambiguous
 //  5. No match → error
+//
+// Exact matches always win over prefix matches, so a target that is itself a
+// session's workspace name is not made ambiguous by another session whose
+// workspace name merely starts with it.
 func resolveTarget(target string) (string, error) {
 	sessions, err := getSessions()
 	if err != nil {
@@ -103,46 +107,83 @@ func resolveTarget(target string) (string, error) {
 // resolveTargetWithSessions is like resolveTarget but accepts a pre-fetched
 // sessions list to avoid redundant Docker calls.
 func resolveTargetWithSessions(target string, sessions []session) (string, error) {
-	for _, c := range target {
-		if c < '0' || c > '9' {
-			// Try workspace matching first — workspace basenames are the
-			// primary user-facing identifier (used by tab completion).
-			var matches []session
-			for _, s := range sessions {
-				base := filepath.Base(s.Workspace)
-				if base == target || strings.HasPrefix(base, target) {
-					matches = append(matches, s)
-				}
-			}
+	if target == "" {
+		return "", fmt.Errorf("no session specified")
+	}
 
-			switch len(matches) {
-			case 1:
-				return matches[0].Name, nil
-			case 2, 3, 4, 5, 6, 7, 8, 9:
-				var candidates []string
-				for i, m := range matches {
-					candidates = append(candidates, fmt.Sprintf("  %d) %s (%s)", i+1, filepath.Base(m.Workspace), m.Name))
-				}
-				return "", fmt.Errorf("ambiguous target '%s', did you mean:\n%s", target, strings.Join(candidates, "\n"))
-			}
+	if isAllDigits(target) {
+		idx := 0
+		_, _ = fmt.Sscanf(target, "%d", &idx)
+		if idx < 1 || idx > len(sessions) {
+			return "", fmt.Errorf("no session at index %s", target)
+		}
+		return sessions[idx-1].Name, nil
+	}
 
-			// No workspace match — fall back to exact container name.
-			if containerExists(target) {
-				return target, nil
-			}
-
-			if len(matches) == 0 {
-				return "", fmt.Errorf("no session matches '%s'", target)
-			}
+	// Exact container name.
+	for _, s := range sessions {
+		if s.Name == target {
+			return s.Name, nil
 		}
 	}
 
-	idx := 0
-	_, _ = fmt.Sscanf(target, "%d", &idx)
-	if idx < 1 || idx > len(sessions) {
-		return "", fmt.Errorf("no session at index %s", target)
+	// Exact workspace basename or full workspace path. A unique exact match
+	// wins outright, even when other workspaces share the same prefix.
+	var exact []session
+	for _, s := range sessions {
+		if filepath.Base(s.Workspace) == target || s.Workspace == target {
+			exact = append(exact, s)
+		}
 	}
-	return sessions[idx-1].Name, nil
+	if len(exact) == 1 {
+		return exact[0].Name, nil
+	}
+	if len(exact) > 1 {
+		return "", ambiguousTargetError(target, exact)
+	}
+
+	// Unique workspace basename prefix match.
+	var prefix []session
+	for _, s := range sessions {
+		if strings.HasPrefix(filepath.Base(s.Workspace), target) {
+			prefix = append(prefix, s)
+		}
+	}
+	if len(prefix) == 1 {
+		return prefix[0].Name, nil
+	}
+	if len(prefix) > 1 {
+		return "", ambiguousTargetError(target, prefix)
+	}
+
+	// No workspace match — fall back to an existing container name.
+	if containerExists(target) {
+		return target, nil
+	}
+	return "", fmt.Errorf("no session matches '%s'", target)
+}
+
+// isAllDigits reports whether s is non-empty and consists only of digits.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ambiguousTargetError formats an ambiguity error listing the candidate
+// sessions for the given target.
+func ambiguousTargetError(target string, matches []session) error {
+	var candidates []string
+	for i, m := range matches {
+		candidates = append(candidates, fmt.Sprintf("  %d) %s (%s)", i+1, filepath.Base(m.Workspace), m.Name))
+	}
+	return fmt.Errorf("ambiguous target '%s', did you mean:\n%s", target, strings.Join(candidates, "\n"))
 }
 
 // filterSessions returns sessions matching the given criteria.
