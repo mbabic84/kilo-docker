@@ -19,6 +19,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl tar ca-cer
        | tar xz -C /tmp \
     && chmod +x /tmp/kilo
 
+# ── Builder: install LanceDB with a CPU-baseline native module ──
+# Kilo's code indexing dynamically imports @lancedb/lancedb. The native
+# binding shipped with older LanceDB releases (e.g. 0.26.x) is compiled with
+# AVX2/FMA, so its cosine-distance path traps with SIGILL on pre-Haswell CPUs
+# during semantic_search. Pin a recent LanceDB (built against x86-64-v2) and
+# point Kilo at it via KILO_LANCEDB_PATH so indexing works on older CPUs.
+# Upstream fix: https://github.com/lance-format/lance/pull/6630
+# The version is pinned in lancedb/package-lock.json; `npm ci` keeps the
+# dependency tree reproducible across image builds.
+FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS lancedb
+WORKDIR /lancedb
+COPY lancedb/package.json lancedb/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
 # ── Runtime: Debian with tools ──
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -46,6 +60,10 @@ COPY scripts/kilo-wrapper.sh /usr/local/bin/kilo
 # wrapper's `bash -c` child after `eval "$1"` so the policy always
 # wins over user-supplied TMPDIR/TMP/TEMP.
 COPY scripts/kilo-wrapper-lib.sh /usr/local/share/kilo/wrapper-lib.sh
+
+# Pre-installed LanceDB used by code indexing (see lancedb builder above).
+COPY --from=lancedb /lancedb/node_modules /opt/kilo/lancedb/node_modules
+ENV KILO_LANCEDB_PATH=/opt/kilo/lancedb/node_modules/@lancedb/lancedb/dist/index.js
 
 RUN chmod +x /usr/local/bin/kilo /usr/local/bin/kilo-real
 
