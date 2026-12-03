@@ -1,3 +1,9 @@
+## [3.97.1](https://github.com/mbabic84/kilo-docker/compare/v3.97.0...v3.97.1) (2026-12-03)
+
+### Bug Fixes
+
+* **docker:** preinstall CPU-baseline LanceDB for indexing ([8427696](https://github.com/mbabic84/kilo-docker/commit/8427696b0ba7f828b3dcab51b0cfafb0602c66e5)), closes [#223](https://github.com/mbabic84/kilo-docker/issues/223)
+
 ## [3.97.0](https://github.com/mbabic84/kilo-docker/compare/v3.96.0...v3.97.0) (2026-11-27)
 
 ### Features
