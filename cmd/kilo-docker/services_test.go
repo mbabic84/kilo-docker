@@ -209,8 +209,8 @@ func TestDiagnosticsServiceHasRequiredFields(t *testing.T) {
 	if svc.Flag != "--diagnostics" {
 		t.Errorf("expected Flag '--diagnostics', got %q", svc.Flag)
 	}
-	if len(svc.Install) != 1 {
-		t.Errorf("expected 1 Install command for diagnostics, got %d", len(svc.Install))
+	if len(svc.Install) != 2 {
+		t.Errorf("expected 2 Install commands for diagnostics (apt tools + gitleaks), got %d", len(svc.Install))
 	}
 	if len(svc.UserInstall) != 0 {
 		t.Errorf("expected 0 UserInstall commands for diagnostics, got %d", len(svc.UserInstall))
