@@ -1,0 +1,8 @@
+{
+  "name": "kilo-docker-lancedb",
+  "private": true,
+  "description": "Pre-installed LanceDB used by Kilo code indexing inside the container.",
+  "dependencies": {
+    "@lancedb/lancedb": "0.42.1"
+  }
+}
