@@ -1,3 +1,13 @@
+## [3.98.0](https://github.com/mbabic84/kilo-docker/compare/v3.97.2...v3.98.0) (2026-12-03)
+
+### Features
+
+* **services:** auto-update versioned tools on start ([e754b78](https://github.com/mbabic84/kilo-docker/commit/e754b78a024289382fca8fb98950713fe3991ef1))
+
+### Bug Fixes
+
+* **init:** cap version checks with a time budget ([b03a8a2](https://github.com/mbabic84/kilo-docker/commit/b03a8a2af24a0edda3c7fabcf7b1e8d579b65e24))
+
 ## [3.97.2](https://github.com/mbabic84/kilo-docker/compare/v3.97.1...v3.97.2) (2026-12-03)
 
 ### Bug Fixes
