@@ -144,6 +144,14 @@ patches, etc.) inside the workspace rather than the system `/tmp`.
 | `--gitnexus` | Install GitNexus for codebase knowledge graph indexing and MCP-based code intelligence |
 | `--diagnostics` | Install diagnostic tools (ps, top, ss, lsof, netstat, nc, ping, pstree) plus gitleaks for pre-commit secret detection |
 
+Each enabled service checks for newer releases at container start and prompts to
+update the versioned tools it installs (empty answer defaults to yes). This
+covers `docker`/`docker-compose`/`docker-buildx`, `go`/`golangci-lint`, `gh` and
+its extensions, `tea`/`gitea-mcp`, `uv`, `nvm`, `rclone`, `gitnexus` plus the
+nvm-managed Node.js LTS, and `gitleaks`. apt-based packages (`--build` and the
+diagnostics OS tools) are refreshed with the base image rather than prompted
+individually.
+
 #### Stacked pull requests
 
 `--gh` also installs GitHub's official [`gh-stack`](https://github.com/github/gh-stack)
