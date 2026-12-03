@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mbabic84/kilo-docker/pkg/services"
 	"github.com/mbabic84/kilo-docker/pkg/utils"
@@ -86,6 +88,8 @@ func installServices() error {
 		return nil
 	}
 
+	versionCheckDeadline = time.Now().Add(versionCheckBudget)
+
 	markerMatches := false
 	if existing, err := os.ReadFile(servicesMarkerPath); err == nil && strings.TrimSpace(string(existing)) == servicesEnv {
 		markerMatches = true
@@ -100,6 +104,11 @@ func installServices() error {
 		}
 
 		if len(svc.InstallUpdates) > 0 || (svc.InstallVersionCheck != "" && svc.InstallLatestVersion != "") {
+			if versionCheckRemaining() <= 0 {
+				utils.LogWarn("[init] version-check budget exhausted; deferring %s to the next start\n", svc.Name)
+				installFailed = true
+				continue
+			}
 			if !shouldRunSystemInstall(svc) {
 				continue
 			}
@@ -196,12 +205,37 @@ func evaluateUpdateChecks(checks []services.UpdateCheck, runCheck func(string) s
 	return installNeeded
 }
 
-// runVersionCheck executes a command and returns its trimmed output.
-func runVersionCheck(cmd string, homeDir string) string {
+// versionCheckBudget caps the total time spent on version checks per init run
+// so a slow or blocked network cannot push container start past the init-ready
+// timeout (5 minutes).
+const versionCheckBudget = 2 * time.Minute
+
+// versionCheckDeadline is the time by which all version checks in the current
+// init run must finish. A zero value means no budget has been started.
+var versionCheckDeadline time.Time
+
+// versionCheckRemaining returns the time left for version checks.
+func versionCheckRemaining() time.Duration {
+	if versionCheckDeadline.IsZero() {
+		return versionCheckBudget
+	}
+	return time.Until(versionCheckDeadline)
+}
+
+// runVersionCheck executes a command and returns its trimmed output. Each call
+// is bounded by the remaining version-check budget so a hung command cannot
+// stall container init.
+var runVersionCheck = func(cmd string, homeDir string) string {
 	if cmd == "" {
 		return ""
 	}
-	c := exec.Command("sh", "-c", cmd)
+	remaining := versionCheckRemaining()
+	if remaining <= 0 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remaining)
+	defer cancel()
+	c := exec.CommandContext(ctx, "sh", "-c", cmd)
 	c.Env = append(os.Environ(), "HOME="+homeDir)
 	c.Stderr = nil
 	out, err := c.Output()
@@ -269,6 +303,8 @@ func installUserServices(homeDir string) error {
 		return nil
 	}
 
+	versionCheckDeadline = time.Now().Add(versionCheckBudget)
+
 	var userServices []string
 	for _, svcName := range strings.Split(servicesEnv, ",") {
 		svc := getService(svcName)
@@ -285,6 +321,11 @@ func installUserServices(homeDir string) error {
 	for _, svcName := range strings.Split(servicesEnv, ",") {
 		svc := getService(svcName)
 		if svc == nil || len(svc.UserInstall) == 0 {
+			continue
+		}
+
+		if versionCheckRemaining() <= 0 {
+			utils.LogWarn("[init] version-check budget exhausted; deferring %s to the next start\n", svc.DisplayNameOrName())
 			continue
 		}
 

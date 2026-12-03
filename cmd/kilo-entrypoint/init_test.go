@@ -6,17 +6,30 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mbabic84/kilo-docker/pkg/services"
 )
 
-// stubInstallCmd replaces the real command runner with a no-op for tests,
-// preventing actual package downloads and binary installations.
-// Returns a cleanup function that restores the original.
+// stubInstallCmd replaces the real command runner and version checks with
+// no-ops for tests, preventing actual package downloads and network calls.
+// Returns a cleanup function that restores the originals.
 func stubInstallCmd() func() {
-	orig := runInstallCmd
+	origInstall := runInstallCmd
+	origVersion := runVersionCheck
 	runInstallCmd = func(cmd string) error { return nil }
-	return func() { runInstallCmd = orig }
+	runVersionCheck = func(cmd string, homeDir string) string { return "" }
+	return func() {
+		runInstallCmd = origInstall
+		runVersionCheck = origVersion
+	}
+}
+
+// stubVersionCheck replaces the version-check runner with a no-op for tests.
+func stubVersionCheck() func() {
+	orig := runVersionCheck
+	runVersionCheck = func(cmd string, homeDir string) string { return "" }
+	return func() { runVersionCheck = orig }
 }
 
 func TestExpandHome(t *testing.T) {
@@ -161,6 +174,8 @@ func TestInstallServicesChangedServicesReinstalls(t *testing.T) {
 }
 
 func TestInstallServicesFailedInstallNotRecorded(t *testing.T) {
+	defer stubVersionCheck()()
+
 	orig := runInstallCmd
 	runInstallCmd = func(cmd string) error { return fmt.Errorf("simulated failure") }
 	defer func() { runInstallCmd = orig }()
@@ -438,5 +453,38 @@ func TestParseYesNoAnswerDefaultsToYes(t *testing.T) {
 		if got := parseYesNoAnswer(tc.answer); got != tc.want {
 			t.Errorf("parseYesNoAnswer(%q) = %v, want %v", tc.answer, got, tc.want)
 		}
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	tests := []struct {
+		v1, v2 string
+		want   int
+	}{
+		{"1.2.3", "1.2.3", 0},
+		{"1.2.3", "1.2.4", -1},
+		{"1.2.4", "1.2.3", 1},
+		{"1.9.0", "1.10.0", -1},
+		{"29.10.1", "29.10.1", 0},
+		{"0.41.0", "0.41.0", 0},
+		{"24.16.0", "26.14.0", -1},
+	}
+	for _, tc := range tests {
+		if got := compareVersions(tc.v1, tc.v2); got != tc.want {
+			t.Errorf("compareVersions(%q, %q) = %d, want %d", tc.v1, tc.v2, got, tc.want)
+		}
+	}
+}
+
+func TestVersionCheckBudgetExhausted(t *testing.T) {
+	origDeadline := versionCheckDeadline
+	versionCheckDeadline = time.Now().Add(-time.Second)
+	defer func() { versionCheckDeadline = origDeadline }()
+
+	if versionCheckRemaining() > 0 {
+		t.Fatal("expected an exhausted version-check budget")
+	}
+	if got := runVersionCheck("echo hello", t.TempDir()); got != "" {
+		t.Errorf("runVersionCheck with an exhausted budget = %q, want empty", got)
 	}
 }
