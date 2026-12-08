@@ -122,11 +122,17 @@ func buildContainerArgs(cfg config, volume, workspace, containerName, containerS
 		}
 	}
 
-	for _, envVar := range []string{"TERM", "COLORTERM", "LANG", "LC_ALL"} {
+	for _, envVar := range []string{"TERM", "COLORTERM"} {
 		if val := os.Getenv(envVar); val != "" {
 			args = append(args, "-e", envVar+"="+val)
 		}
 	}
+
+	// The runtime image only ships the C, C.UTF-8 and POSIX locales. Forwarding
+	// an unsupported host locale (for example en_US.UTF-8 on Ubuntu) makes bash
+	// print "setlocale: cannot change locale" warnings at every shell start, so
+	// the host locale is sanitized to one the image actually provides.
+	args = append(args, "-e", "LANG="+resolveContainerLocale())
 
 	if tz := resolveHostTimezone(); tz != "" {
 		utils.Log("[args] host timezone: %s\n", tz)
@@ -159,6 +165,42 @@ func buildContainerArgs(cfg config, volume, workspace, containerName, containerS
 	args = append(args, "-e", "KD_IS_KILO_DOCKER=1")
 
 	return args
+}
+
+// imageLocaleAliases maps the locale names the runtime image provides
+// (debian:*-slim ships only C, C.UTF-8 and POSIX) to the canonical value
+// forwarded into the container. Any other host locale is unavailable and
+// would trigger setlocale warnings in interactive shells.
+var imageLocaleAliases = map[string]string{
+	"c":       "C",
+	"posix":   "POSIX",
+	"c.utf8":  "C.UTF-8",
+	"c.utf-8": "C.UTF-8",
+}
+
+// canonicalImageLocale returns the canonical image locale for a host locale
+// value and whether the image provides it.
+func canonicalImageLocale(value string) (string, bool) {
+	locale, ok := imageLocaleAliases[strings.ToLower(strings.TrimSpace(value))]
+	return locale, ok
+}
+
+// resolveContainerLocale picks the LANG value for the container. LC_ALL takes
+// precedence over LANG, matching POSIX. A host locale the image does not
+// provide falls back to C.UTF-8 so interactive shells stay warning-free.
+func resolveContainerLocale() string {
+	for _, key := range []string{"LC_ALL", "LANG"} {
+		value := strings.TrimSpace(os.Getenv(key))
+		if value == "" {
+			continue
+		}
+		if locale, ok := canonicalImageLocale(value); ok {
+			return locale
+		}
+		utils.Log("[args] host %s=%q is not available in the image; using C.UTF-8\n", key, value)
+		return "C.UTF-8"
+	}
+	return "C.UTF-8"
 }
 
 // Host timezone sources are package variables so tests can redirect them
