@@ -693,11 +693,11 @@ func (s *Syncer) listSyncFiles(humanReadable bool) error {
 		if !s.isSyncedPath(doc.Metadata["local_path"]) {
 			continue
 		}
-		
+
 		// Try to get file info for size and modification time
 		size := "-"
 		modTime := "-"
-		
+
 		absPath := filepath.Join(s.kiloConfigDir, doc.Metadata["local_path"])
 		if info, err := os.Stat(absPath); err == nil {
 			if humanReadable {
@@ -707,7 +707,7 @@ func (s *Syncer) listSyncFiles(humanReadable bool) error {
 			}
 			modTime = info.ModTime().Format("2006-01-02 15:04")
 		}
-		
+
 		logSyncOutput("%-50s %-12s %-20s\n", doc.Metadata["local_path"], size, modTime)
 	}
 
@@ -738,7 +738,7 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 	if filePath == "" {
 		return fmt.Errorf("file path cannot be empty")
 	}
-	
+
 	// Make path relative to kilo config dir if it's absolute
 	relPath := filePath
 	if filepath.IsAbs(filePath) {
@@ -748,12 +748,12 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 			return fmt.Errorf("file %s is not under kilo config directory", filePath)
 		}
 	}
-	
+
 	// Check if file is in sync paths
 	if !s.isSyncedPath(relPath) {
 		return fmt.Errorf("file %s is not a synced path", relPath)
 	}
-	
+
 	// Prompt for confirmation
 	logSyncOutput("Are you sure you want to remove '%s'? This will delete both local and remote copies. [y/N] ", relPath)
 	var response string
@@ -764,23 +764,23 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 		logSyncOutput("Removal cancelled\n")
 		return nil
 	}
-	
+
 	// Remove local file
 	absPath := filepath.Join(s.kiloConfigDir, relPath)
 	if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove local file: %w", err)
 	}
-	
+
 	// Remove remote document
 	if err := s.deleteByPath(relPath); err != nil {
 		return fmt.Errorf("failed to remove remote file: %w", err)
 	}
-	
+
 	// Remove hash entry
 	if err := s.hashDelete(relPath); err != nil {
 		utils.LogWarn("[ainstruct-sync] Warning: hash delete failed for %s: %v\n", relPath, err)
 	}
-	
+
 	logSyncOutput("Removed '%s'\n", relPath)
 	return nil
 }
