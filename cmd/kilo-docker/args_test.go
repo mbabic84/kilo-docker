@@ -671,3 +671,51 @@ func TestZoneFromZoneinfoPathOutsideTree(t *testing.T) {
 		t.Fatalf("zoneFromZoneinfoPath(/etc/localtime) = %q, want empty", got)
 	}
 }
+
+// TestResolveContainerLocale verifies host locales are mapped to a locale the
+// runtime image actually ships. Unsupported host locales (en_US.UTF-8 on
+// Ubuntu) must fall back to C.UTF-8 to avoid setlocale warnings in bash.
+func TestResolveContainerLocale(t *testing.T) {
+	cases := []struct {
+		name  string
+		lcAll string
+		lang  string
+		want  string
+	}{
+		{"unsupported lang falls back", "", "en_US.UTF-8", "C.UTF-8"},
+		{"unsupported lc_all falls back", "en_US.UTF-8", "C", "C.UTF-8"},
+		{"supported utf8 lang kept", "", "C.UTF-8", "C.UTF-8"},
+		{"lowercase utf8 alias canonicalized", "", "c.utf8", "C.UTF-8"},
+		{"plain c kept", "", "C", "C"},
+		{"posix kept", "", "POSIX", "POSIX"},
+		{"lc_all takes precedence over lang", "C", "en_US.UTF-8", "C"},
+		{"no locale defaults to utf8", "", "", "C.UTF-8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LC_ALL", tc.lcAll)
+			t.Setenv("LANG", tc.lang)
+			if got := resolveContainerLocale(); got != tc.want {
+				t.Fatalf("resolveContainerLocale() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBuildContainerArgsSanitizesUnsupportedLocale is the regression guard for
+// the setlocale warnings: an en_US.UTF-8 host locale must never reach the
+// container, which does not provide that locale.
+func TestBuildContainerArgsSanitizesUnsupportedLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LANG", "en_US.UTF-8")
+
+	args := buildContainerArgs(config{}, "vol", "/pwd", "test-container", "not_found")
+	argsStr := strings.Join(args, " ")
+
+	if !strings.Contains(argsStr, "-e LANG=C.UTF-8") {
+		t.Errorf("expected sanitized LANG=C.UTF-8, got:\n%s", argsStr)
+	}
+	if strings.Contains(argsStr, "en_US.UTF-8") {
+		t.Errorf("unsupported host locale must not be forwarded, got:\n%s", argsStr)
+	}
+}

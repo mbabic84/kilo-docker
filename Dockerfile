@@ -76,6 +76,9 @@ RUN mkdir -p /usr/local/share/fish/vendor_completions.d \
     && kilo-entrypoint completions fish > /usr/local/share/fish/vendor_completions.d/kilo-entrypoint.fish
 
 ENV SHELL=/bin/bash
+# The slim base only provides C/C.UTF-8/POSIX locales. Default to the UTF-8
+# one so shells and tools handle multibyte input even when no LANG is supplied.
+ENV LANG=C.UTF-8
 ENV KD_AINSTRUCT_BASE_URL=${AINSTRUCT_BASE_URL}
 
 ENTRYPOINT ["kilo-entrypoint"]
