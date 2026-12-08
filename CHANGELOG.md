@@ -1,3 +1,13 @@
+## [3.99.0](https://github.com/mbabic84/kilo-docker/compare/v3.98.0...v3.99.0) (2026-12-08)
+
+### Features
+
+* **flags:** accept --version as a long flag ([ac61cd5](https://github.com/mbabic84/kilo-docker/commit/ac61cd5aa783d21c1d04e54538ccbe13cc6609c8))
+
+### Bug Fixes
+
+* **locale:** forward a locale the runtime image provides ([0bad817](https://github.com/mbabic84/kilo-docker/commit/0bad817cfb028aeb696cf4a76ddbbde2434e1adc))
+
 ## [3.98.0](https://github.com/mbabic84/kilo-docker/compare/v3.97.2...v3.98.0) (2026-12-03)
 
 ### Features
