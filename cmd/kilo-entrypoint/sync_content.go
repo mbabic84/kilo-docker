@@ -138,9 +138,19 @@ func NewSyncer() *Syncer {
 	}
 }
 
+// isExcludedName reports whether a file name is never synced. Backup copies
+// (e.g. "bash.md.bak-20261208T192004Z") live next to the originals and must
+// not reach the remote collection.
+func isExcludedName(name string) bool {
+	return strings.Contains(name, ".bak-")
+}
+
 // isSyncedPath checks whether a relative path (relative to the kilo config
 // directory, e.g. "rules/bash.md") is whitelisted for sync.
 func (s *Syncer) isSyncedPath(relPath string) bool {
+	if isExcludedName(filepath.Base(relPath)) {
+		return false
+	}
 	for _, sp := range s.syncPaths {
 		if relPath == sp {
 			return true
@@ -204,6 +214,9 @@ func (s *Syncer) pushAll() {
 				return nil
 			}
 			if fi.IsDir() {
+				return nil
+			}
+			if isExcludedName(fi.Name()) {
 				return nil
 			}
 			if err := s.syncFile(path); err != nil && !s.authExpired {

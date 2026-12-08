@@ -236,6 +236,9 @@ func TestIsSyncedPath(t *testing.T) {
 		// Partial prefix matches should NOT sync
 		{"rules_extra", false},
 		{"rules_extra/file.md", false},
+		// Backup copies are never synced
+		{"rules/bash.md.bak-20261208T192004Z", false},
+		{"skills/kilo-memory-limits/SKILL.md.bak-20261208T192004Z", false},
 	}
 	for _, tt := range tests {
 		got := s.isSyncedPath(tt.path)
