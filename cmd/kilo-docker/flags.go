@@ -69,6 +69,12 @@ var boolFlags = []boolFlag{
 		serialize:   func(c config) (string, bool) { return "", false },
 	},
 	{
+		Names:       []string{"--version"},
+		Description: "Show version information",
+		setField:    func(c *config) { c.command = "version" },
+		serialize:   func(c config) (string, bool) { return "", false },
+	},
+	{
 		Names:       []string{"--once"},
 		Description: "Run a one-time session without persisting data (no volume)",
 		setField:    func(c *config) { c.once = true },

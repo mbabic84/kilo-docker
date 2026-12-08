@@ -337,3 +337,17 @@ func TestParseFlagsPortWithOtherFlags(t *testing.T) {
 		t.Errorf("expected command = %q, got %q", "install", cfg.command)
 	}
 }
+
+// TestParseFlagsVersionLong verifies --version maps to the version command so
+// it behaves like `kilo-docker version`.
+func TestParseFlagsVersionLong(t *testing.T) {
+	origArgs := os.Args
+	defer func() { os.Args = origArgs }()
+
+	os.Args = []string{"kilo-docker", "--version"}
+	cfg := parseFlags()
+
+	if cfg.command != "version" {
+		t.Errorf("expected command = %q, got %q", "version", cfg.command)
+	}
+}
