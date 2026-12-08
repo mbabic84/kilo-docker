@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
@@ -236,6 +238,9 @@ func TestIsSyncedPath(t *testing.T) {
 		// Partial prefix matches should NOT sync
 		{"rules_extra", false},
 		{"rules_extra/file.md", false},
+		// Backup copies are never synced
+		{"rules/bash.md.bak-20261208T192004Z", false},
+		{"skills/kilo-memory-limits/SKILL.md.bak-20261208T192004Z", false},
 	}
 	for _, tt := range tests {
 		got := s.isSyncedPath(tt.path)
@@ -257,6 +262,50 @@ func TestIsSyncedPathCustom(t *testing.T) {
 	}
 	if s.isSyncedPath("commands/foo.js") {
 		t.Error("expected commands/foo.js to NOT be synced with custom paths")
+	}
+}
+
+func TestNeedsPush(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestSyncer("http://localhost")
+	s.kiloConfigDir = dir
+	s.hashFile = filepath.Join(dir, ".ainstruct-hashes")
+	s.localHashFile = filepath.Join(dir, ".ainstruct-local-hashes")
+
+	if err := os.MkdirAll(filepath.Join(dir, "rules"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	p := filepath.Join(dir, "rules", "x.md")
+	if err := os.WriteFile(p, []byte("v1"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// Never synced — no hash entry.
+	remote, local := s.loadHashMaps()
+	if !s.needsPush(p, remote, local) {
+		t.Error("expected never-synced file to need push")
+	}
+
+	// Synced and unchanged — remote and local hashes match the content.
+	h := computeLocalHash([]byte("v1"))
+	if err := s.hashSet("rules/x.md", h); err != nil {
+		t.Fatalf("hashSet: %v", err)
+	}
+	if err := s.localHashSet("rules/x.md", h); err != nil {
+		t.Fatalf("localHashSet: %v", err)
+	}
+	remote, local = s.loadHashMaps()
+	if s.needsPush(p, remote, local) {
+		t.Error("expected unchanged synced file to not need push")
+	}
+
+	// Content changed since the last sync.
+	if err := os.WriteFile(p, []byte("v2"), 0o600); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	remote, local = s.loadHashMaps()
+	if !s.needsPush(p, remote, local) {
+		t.Error("expected changed file to need push")
 	}
 }
 

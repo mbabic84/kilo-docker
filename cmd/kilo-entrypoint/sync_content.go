@@ -138,9 +138,19 @@ func NewSyncer() *Syncer {
 	}
 }
 
+// isExcludedName reports whether a file name is never synced. Backup copies
+// (e.g. "bash.md.bak-20261208T192004Z") live next to the originals and must
+// not reach the remote collection.
+func isExcludedName(name string) bool {
+	return strings.Contains(name, ".bak-")
+}
+
 // isSyncedPath checks whether a relative path (relative to the kilo config
 // directory, e.g. "rules/bash.md") is whitelisted for sync.
 func (s *Syncer) isSyncedPath(relPath string) bool {
+	if isExcludedName(filepath.Base(relPath)) {
+		return false
+	}
 	for _, sp := range s.syncPaths {
 		if relPath == sp {
 			return true
@@ -206,6 +216,9 @@ func (s *Syncer) pushAll() {
 			if fi.IsDir() {
 				return nil
 			}
+			if isExcludedName(fi.Name()) {
+				return nil
+			}
 			if err := s.syncFile(path); err != nil && !s.authExpired {
 				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", path, err)
 			}
@@ -214,11 +227,13 @@ func (s *Syncer) pushAll() {
 	}
 }
 
-// pushUnsynced walks whitelisted directories and pushes only files that
-// have never been synced (no hash entry). This is called on startup to
-// catch files that were created while sync was not running.
+// pushUnsynced walks whitelisted directories and pushes every file that is
+// not up-to-date: never synced (no hash entry) or changed since the last
+// successful sync. This is called on startup to catch files that were
+// created or modified while sync was not running.
 func (s *Syncer) pushUnsynced() {
 	utils.Log("[ainstruct-sync] Checking for unsynced files...\n")
+	remoteHashes, localHashes := s.loadHashMaps()
 	var syncCount int
 	for _, sp := range s.syncPaths {
 		abs := filepath.Join(s.kiloConfigDir, sp)
@@ -228,42 +243,88 @@ func (s *Syncer) pushUnsynced() {
 		}
 		if !info.IsDir() {
 			// Single file (e.g. opencode.json)
-		if s.isUnsynced(abs) {
-			if err := s.syncFile(abs); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", sp, err)
-			} else {
-				syncCount++
+			if s.needsPush(abs, remoteHashes, localHashes) {
+				if err := s.syncFile(abs); err != nil && !s.authExpired {
+					utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", sp, err)
+				} else {
+					syncCount++
+				}
 			}
+			continue
 		}
-		continue
-	}
-	// Directory — walk recursively
-	_ = filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if fi.IsDir() {
-			return nil
-		}
-		if s.isUnsynced(path) {
-			if err := s.syncFile(path); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", path, err)
-			} else {
-				syncCount++
+		// Directory — walk recursively
+		_ = filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return nil
 			}
-		}
-		return nil
-	})
+			if fi.IsDir() {
+				return nil
+			}
+			if isExcludedName(fi.Name()) {
+				return nil
+			}
+			if s.needsPush(path, remoteHashes, localHashes) {
+				if err := s.syncFile(path); err != nil && !s.authExpired {
+					utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", path, err)
+				} else {
+					syncCount++
+				}
+			}
+			return nil
+		})
 	}
 	if syncCount > 0 {
 		utils.Log("[ainstruct-sync] Synced %d unsynced file(s)\n", syncCount)
 	}
 }
 
-// isUnsynced returns true if the file has never been synced (no hash entry).
-func (s *Syncer) isUnsynced(absPath string) bool {
+// loadHashMaps reads both the remote and local hash caches into memory under a
+// single shared lock, so the startup sweep does not re-read and re-lock the
+// hash files once per file.
+func (s *Syncer) loadHashMaps() (remote, local map[string]string) {
+	remote = make(map[string]string)
+	local = make(map[string]string)
+	_ = s.withFlock(false, func() error {
+		remote = parseHashMapFile(s.hashFile)
+		local = parseHashMapFile(s.localHashFile)
+		return nil
+	})
+	return remote, local
+}
+
+// parseHashMapFile parses a "relPath=hash" cache file into a map. A missing or
+// unreadable file yields an empty map.
+func parseHashMapFile(path string) map[string]string {
+	m := make(map[string]string)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if i := strings.IndexByte(line, '='); i >= 0 {
+			m[line[:i]] = line[i+1:]
+		}
+	}
+	return m
+}
+
+// needsPush reports whether a file should be pushed during the startup sweep:
+// it was never synced (no remote hash entry) or its content differs from the
+// locally cached hash of the last successful sync. The hash maps are passed in
+// so one load is shared across every file in the sweep.
+func (s *Syncer) needsPush(absPath string, remoteHashes, localHashes map[string]string) bool {
 	relPath := strings.TrimPrefix(absPath, s.kiloConfigDir+"/")
-	return s.hashGet(relPath) == ""
+	if remoteHashes[relPath] == "" {
+		return true
+	}
+	content, err := os.ReadFile(absPath)
+	if err != nil {
+		return false
+	}
+	return localHashes[relPath] != computeLocalHash(content)
 }
 
 type collection struct {
@@ -693,11 +754,11 @@ func (s *Syncer) listSyncFiles(humanReadable bool) error {
 		if !s.isSyncedPath(doc.Metadata["local_path"]) {
 			continue
 		}
-		
+
 		// Try to get file info for size and modification time
 		size := "-"
 		modTime := "-"
-		
+
 		absPath := filepath.Join(s.kiloConfigDir, doc.Metadata["local_path"])
 		if info, err := os.Stat(absPath); err == nil {
 			if humanReadable {
@@ -707,7 +768,7 @@ func (s *Syncer) listSyncFiles(humanReadable bool) error {
 			}
 			modTime = info.ModTime().Format("2006-01-02 15:04")
 		}
-		
+
 		logSyncOutput("%-50s %-12s %-20s\n", doc.Metadata["local_path"], size, modTime)
 	}
 
@@ -738,7 +799,7 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 	if filePath == "" {
 		return fmt.Errorf("file path cannot be empty")
 	}
-	
+
 	// Make path relative to kilo config dir if it's absolute
 	relPath := filePath
 	if filepath.IsAbs(filePath) {
@@ -748,12 +809,12 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 			return fmt.Errorf("file %s is not under kilo config directory", filePath)
 		}
 	}
-	
+
 	// Check if file is in sync paths
 	if !s.isSyncedPath(relPath) {
 		return fmt.Errorf("file %s is not a synced path", relPath)
 	}
-	
+
 	// Prompt for confirmation
 	logSyncOutput("Are you sure you want to remove '%s'? This will delete both local and remote copies. [y/N] ", relPath)
 	var response string
@@ -764,23 +825,23 @@ func (s *Syncer) removeSyncFile(filePath string) error {
 		logSyncOutput("Removal cancelled\n")
 		return nil
 	}
-	
+
 	// Remove local file
 	absPath := filepath.Join(s.kiloConfigDir, relPath)
 	if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove local file: %w", err)
 	}
-	
+
 	// Remove remote document
 	if err := s.deleteByPath(relPath); err != nil {
 		return fmt.Errorf("failed to remove remote file: %w", err)
 	}
-	
+
 	// Remove hash entry
 	if err := s.hashDelete(relPath); err != nil {
 		utils.LogWarn("[ainstruct-sync] Warning: hash delete failed for %s: %v\n", relPath, err)
 	}
-	
+
 	logSyncOutput("Removed '%s'\n", relPath)
 	return nil
 }
@@ -854,6 +915,9 @@ func (s *Syncer) pullCollection() error {
 		}
 		if err := s.hashSet(relPath, apiHash); err != nil {
 			utils.LogWarn("[ainstruct-sync] Warning: hash update failed for %s: %v\n", relPath, err)
+		}
+		if err := s.localHashSet(relPath, computeLocalHash([]byte(fullDoc.Content))); err != nil {
+			utils.LogWarn("[ainstruct-sync] Warning: local hash update failed for %s: %v\n", relPath, err)
 		}
 		utils.Log("[ainstruct-sync] Pulled: %s\n", relPath)
 	}
