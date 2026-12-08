@@ -1,3 +1,10 @@
+## [3.99.1](https://github.com/mbabic84/kilo-docker/compare/v3.99.0...v3.99.1) (2026-12-08)
+
+### Bug Fixes
+
+* **sync:** push files modified since last sync on startup ([216ecc6](https://github.com/mbabic84/kilo-docker/commit/216ecc6367edd9ec8a9ade434280ddef453a3834))
+* **sync:** skip backup copies during content sync ([c2692a2](https://github.com/mbabic84/kilo-docker/commit/c2692a221fc0cbeff2bc037b4ba94a1eeee8cb26))
+
 ## [3.99.0](https://github.com/mbabic84/kilo-docker/compare/v3.98.0...v3.99.0) (2026-12-08)
 
 ### Features
