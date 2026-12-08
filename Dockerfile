@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl tar ca-cer
 # Upstream fix: https://github.com/lance-format/lance/pull/6630
 # The version is pinned in lancedb/package-lock.json; `npm ci` keeps the
 # dependency tree reproducible across image builds.
-FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS lancedb
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS lancedb
 WORKDIR /lancedb
 COPY lancedb/package.json lancedb/package-lock.json ./
 RUN npm ci --no-audit --no-fund
