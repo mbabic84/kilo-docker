@@ -1,3 +1,10 @@
+## [3.99.2](https://github.com/mbabic84/kilo-docker/compare/v3.99.1...v3.99.2) (2026-12-12)
+
+### Bug Fixes
+
+* **entrypoint:** surface service progress and drop budget ([5406a50](https://github.com/mbabic84/kilo-docker/commit/5406a501c96197bee98a0b0761ba732f7cec4b7d))
+* **services:** install golangci-lint from verified release tarball ([714436d](https://github.com/mbabic84/kilo-docker/commit/714436dc9bf966d533bcbcf205379637d86607bc))
+
 ## [3.99.1](https://github.com/mbabic84/kilo-docker/compare/v3.99.0...v3.99.1) (2026-12-08)
 
 ### Bug Fixes
