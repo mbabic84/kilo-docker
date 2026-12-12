@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/mbabic84/kilo-docker/pkg/services"
 	"github.com/mbabic84/kilo-docker/pkg/utils"
@@ -76,19 +74,66 @@ var runInstallCmd = func(cmd string) error {
 	return c.Run()
 }
 
+// initProgressPath is where container init appends simplified progress lines.
+// Init runs detached as PID 1, so it cannot write to the user's terminal;
+// zellij-attach streams this file while waiting for init to finish.
+var initProgressPath = "/tmp/.kilo-init-progress"
+
+// initProgress records a simplified user-facing progress line in the log file
+// and in the progress file streamed by zellij-attach.
+var initProgress = func(format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	utils.Log("[kilo-docker] %s\n", msg)
+
+	f, err := os.OpenFile(initProgressPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = fmt.Fprintf(f, "[kilo-docker] %s\n", msg)
+}
+
+// userProgress reports simplified install/update progress directly to the
+// user's terminal. User-scoped installs run inside the attached process, so
+// stderr is visible (unlike container init, which uses initProgress).
+func userProgress(format string, args ...interface{}) {
+	utils.Log("[kilo-docker] "+format+"\n", append(args, utils.WithOutput())...)
+}
+
+// updateAction describes what a version check decided for a tool.
+type updateAction int
+
+const (
+	updateNone updateAction = iota
+	updateInstall
+	updateUpdate
+)
+
+// actionWords returns the verbs used in user-facing install/update progress.
+func actionWords(action updateAction) (verb, past, failure string) {
+	if action == updateUpdate {
+		return "Updating", "updated", "Failed to update"
+	}
+	return "Installing", "installed", "Failed to install"
+}
+
 // installServices reads KD_SERVICES env var and runs install commands for each enabled service.
 //
 // For services that define InstallVersionCheck and InstallLatestVersion, the installed binary
-// version is compared against the latest release and the user is prompted to update when a
-// newer version is available. For services without those fields, the marker file is used as
-// a coarse-grained skip: the install runs only when KD_SERVICES differs from the stored value.
+// version is compared against the latest release and the install command runs when a newer
+// version is available. For services without those fields, the marker file is used as a
+// coarse-grained skip: the install runs only when KD_SERVICES differs from the stored value.
 func installServices() error {
 	servicesEnv := os.Getenv("KD_SERVICES")
 	if servicesEnv == "" {
 		return nil
 	}
 
-	versionCheckDeadline = time.Now().Add(versionCheckBudget)
+	// Reset the progress file so zellij-attach only streams this run's lines.
+	if err := os.WriteFile(initProgressPath, nil, 0o600); err != nil {
+		utils.LogWarn("[init] failed to reset init progress file: %v\n", err)
+	}
+	initProgress("Checking installed tools...")
 
 	markerMatches := false
 	if existing, err := os.ReadFile(servicesMarkerPath); err == nil && strings.TrimSpace(string(existing)) == servicesEnv {
@@ -102,33 +147,45 @@ func installServices() error {
 			utils.LogError("[init] Service %q not found in builtInServices\n", svcName)
 			continue
 		}
+		if len(svc.Install) == 0 {
+			continue
+		}
 
+		action := updateInstall
 		if len(svc.InstallUpdates) > 0 || (svc.InstallVersionCheck != "" && svc.InstallLatestVersion != "") {
-			if versionCheckRemaining() <= 0 {
-				utils.LogWarn("[init] version-check budget exhausted; deferring %s to the next start\n", svc.Name)
-				installFailed = true
-				continue
-			}
-			if !shouldRunSystemInstall(svc) {
+			action = shouldRunSystemInstall(svc)
+			if action == updateNone {
 				continue
 			}
 		} else if markerMatches {
 			utils.Log("[init] Skipping %s: already installed\n", svc.Name)
 			continue
-		} else {
-			utils.Log("[init] Installing system-scoped services: %s\n", svc.Name)
 		}
 
-		for _, installCmd := range svc.Install {
+		displayName := svc.DisplayNameOrName()
+		verb, past, failure := actionWords(action)
+		initProgress("%s %s...", verb, displayName)
+
+		svcFailed := false
+		var lastErr error
+		for i, installCmd := range svc.Install {
 			if installCmd == "" {
 				continue
 			}
 			if err := runInstallCmd(installCmd); err != nil {
-				utils.LogWarn("[init] Installing %s: error: %v\n", svc.Name, err)
+				utils.LogWarn("[init] Installing %s (command %d/%d): error: %v\n", svc.Name, i+1, len(svc.Install), err)
+				svcFailed = true
+				lastErr = err
 				installFailed = true
 			} else {
 				utils.Log("[init] Installing %s: ok\n", svc.Name)
 			}
+		}
+
+		if svcFailed {
+			initProgress("%s %s: %v", failure, displayName, lastErr)
+		} else {
+			initProgress("%s %s.", displayName, past)
 		}
 	}
 
@@ -137,6 +194,7 @@ func installServices() error {
 	// "already installed" on the next container start and never retried.
 	if installFailed {
 		utils.LogWarn("[init] Some services failed to install; leaving marker unset so the next start retries\n")
+		initProgress("Some services failed to install.")
 		return fmt.Errorf("one or more services failed to install")
 	}
 
@@ -144,41 +202,45 @@ func installServices() error {
 		utils.LogWarn("[init] failed to write services marker: %v\n", err)
 	}
 
+	initProgress("Service setup complete.")
 	return nil
 }
 
-// shouldRunSystemInstall returns true if the service's install command should run based on
-// version comparison. It logs the outcome and prompts the user when an update is available.
-func shouldRunSystemInstall(svc *services.Service) bool {
+// shouldRunSystemInstall returns the action the service's version checks
+// decided. Container init runs detached from the user's terminal, so updates
+// cannot be prompted for; they are applied automatically and reported through
+// initProgress.
+func shouldRunSystemInstall(svc *services.Service) updateAction {
 	runCheck := func(cmd string) string { return runVersionCheck(cmd, "/root") }
+	autoApprove := func(string) bool { return true }
 	if len(svc.InstallUpdates) > 0 {
-		return evaluateUpdateChecks(svc.InstallUpdates, runCheck, promptYesNo)
+		return evaluateUpdateChecks(svc.InstallUpdates, runCheck, autoApprove)
 	}
 	return checkUpdate(services.UpdateCheck{
 		Name:    svc.Name,
 		Current: svc.InstallVersionCheck,
 		Latest:  svc.InstallLatestVersion,
-	}, runCheck, promptYesNo)
+	}, runCheck, autoApprove)
 }
 
-// checkUpdate evaluates one independently versioned tool and reports whether
-// its install command should run. It logs the per-tool outcome and, when a
-// newer release is available, asks the prompt function for consent.
-func checkUpdate(check services.UpdateCheck, runCheck func(string) string, prompt func(string) bool) bool {
+// checkUpdate evaluates one independently versioned tool and reports what
+// action is needed. It logs the per-tool outcome and, when a newer release is
+// available, asks the prompt function for consent.
+func checkUpdate(check services.UpdateCheck, runCheck func(string) string, prompt func(string) bool) updateAction {
 	currentVer := runCheck(check.Current)
 	latestVer := runCheck(check.Latest)
 
 	if currentVer != "" && latestVer != "" {
 		if compareVersions(currentVer, latestVer) >= 0 {
 			utils.Log("[init] Skipping %s: already at latest version (%s)\n", check.Name, currentVer)
-			return false
+			return updateNone
 		}
 		utils.Log("[init] Updating %s: %s -> %s\n", check.Name, currentVer, latestVer)
 		if prompt(fmt.Sprintf("Update %s: %s -> %s?", check.Name, currentVer, latestVer)) {
-			return true
+			return updateUpdate
 		}
 		utils.Log("[init] Skipping %s update\n", check.Name)
-		return false
+		return updateNone
 	}
 
 	if currentVer == "" && latestVer != "" {
@@ -186,56 +248,37 @@ func checkUpdate(check services.UpdateCheck, runCheck func(string) string, promp
 	} else {
 		utils.Log("[init] Installing %s\n", check.Name)
 	}
-	return true
+	return updateInstall
 }
 
 // evaluateUpdateChecks runs each binary's version check and prompts per binary
-// when a newer release is available. It returns true when at least one binary
-// should be (re)installed: either the user accepted an update, or a version
-// could not be determined (missing binary or failed lookup), in which case
-// installing is the safe fallback. The caller runs the service's install
-// commands once, so accepting any update refreshes every bundled binary.
-func evaluateUpdateChecks(checks []services.UpdateCheck, runCheck func(string) string, prompt func(string) bool) bool {
-	installNeeded := false
+// when a newer release is available. It reports the action needed for the
+// service: installing wins over updating when any binary is missing, and
+// updateNone means every checked binary is current. The caller runs the
+// service's install commands once, so accepting any update refreshes every
+// bundled binary.
+func evaluateUpdateChecks(checks []services.UpdateCheck, runCheck func(string) string, prompt func(string) bool) updateAction {
+	action := updateNone
 	for _, check := range checks {
-		if checkUpdate(check, runCheck, prompt) {
-			installNeeded = true
+		switch checkUpdate(check, runCheck, prompt) {
+		case updateInstall:
+			action = updateInstall
+		case updateUpdate:
+			if action == updateNone {
+				action = updateUpdate
+			}
 		}
 	}
-	return installNeeded
+	return action
 }
 
-// versionCheckBudget caps the total time spent on version checks per init run
-// so a slow or blocked network cannot push container start past the init-ready
-// timeout (5 minutes).
-const versionCheckBudget = 2 * time.Minute
-
-// versionCheckDeadline is the time by which all version checks in the current
-// init run must finish. A zero value means no budget has been started.
-var versionCheckDeadline time.Time
-
-// versionCheckRemaining returns the time left for version checks.
-func versionCheckRemaining() time.Duration {
-	if versionCheckDeadline.IsZero() {
-		return versionCheckBudget
-	}
-	return time.Until(versionCheckDeadline)
-}
-
-// runVersionCheck executes a command and returns its trimmed output. Each call
-// is bounded by the remaining version-check budget so a hung command cannot
-// stall container init.
+// runVersionCheck executes a command and returns its trimmed output. The
+// version-check commands define their own curl timeouts.
 var runVersionCheck = func(cmd string, homeDir string) string {
 	if cmd == "" {
 		return ""
 	}
-	remaining := versionCheckRemaining()
-	if remaining <= 0 {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), remaining)
-	defer cancel()
-	c := exec.CommandContext(ctx, "sh", "-c", cmd)
+	c := exec.Command("sh", "-c", cmd)
 	c.Env = append(os.Environ(), "HOME="+homeDir)
 	c.Stderr = nil
 	out, err := c.Output()
@@ -303,8 +346,6 @@ func installUserServices(homeDir string) error {
 		return nil
 	}
 
-	versionCheckDeadline = time.Now().Add(versionCheckBudget)
-
 	var userServices []string
 	for _, svcName := range strings.Split(servicesEnv, ",") {
 		svc := getService(svcName)
@@ -324,36 +365,41 @@ func installUserServices(homeDir string) error {
 			continue
 		}
 
-		if versionCheckRemaining() <= 0 {
-			utils.LogWarn("[init] version-check budget exhausted; deferring %s to the next start\n", svc.DisplayNameOrName())
-			continue
-		}
-
 		installCmds := selectUserInstallCommands(svc, func(cmd string) string {
 			return runVersionCheck(cmd, homeDir)
 		}, promptYesNo)
-		if len(installCmds) == 0 {
-			continue
-		}
 
-		displayName := svc.DisplayNameOrName()
-		for _, installCmd := range installCmds {
-			if installCmd == "" {
+		for _, item := range installCmds {
+			if item.Command == "" {
 				continue
 			}
 
-			c := exec.Command("sh", "-c", installCmd)
+			verb, past, failure := actionWords(item.Action)
+			userProgress("%s %s...", verb, item.Label)
+
+			c := exec.Command("sh", "-c", item.Command)
 			c.Env = append(os.Environ(), "HOME="+homeDir)
 			c.Stdout = os.Stderr
 			c.Stderr = os.Stderr
 			if err := c.Run(); err != nil {
-				utils.LogWarn("[init] Installing %s: error: %v\n", displayName, err)
+				utils.LogWarn("[init] Installing %s: error: %v\n", item.Label, err)
+				userProgress("%s %s: %v", failure, item.Label, err)
 			} else {
-				utils.Log("[init] Installing %s: ok\n", displayName)
+				utils.Log("[init] Installing %s: ok\n", item.Label)
+				userProgress("%s %s.", item.Label, past)
 			}
 		}
 	}
 	return nil
+}
+
+// userInstallCommand pairs a UserInstall command with the tool name it
+// installs and the action the version check decided on, so callers can report
+// simplified progress to the user.
+type userInstallCommand struct {
+	Command string
+	Label   string
+	Action  updateAction
 }
 
 // selectUserInstallCommands returns the subset of a service's UserInstall
@@ -364,33 +410,54 @@ func installUserServices(homeDir string) error {
 // tool's update does not refresh the others. If the counts differ the checks
 // cannot be mapped to individual commands, so every command runs as a batch
 // when any tool needs attention.
-func selectUserInstallCommands(svc *services.Service, runCheck func(string) string, prompt func(string) bool) []string {
+func selectUserInstallCommands(svc *services.Service, runCheck func(string) string, prompt func(string) bool) []userInstallCommand {
+	displayName := svc.DisplayNameOrName()
+
 	if len(svc.UserInstallUpdates) == 0 {
-		if checkUpdate(services.UpdateCheck{
-			Name:    svc.DisplayNameOrName(),
+		action := checkUpdate(services.UpdateCheck{
+			Name:    displayName,
 			Current: svc.VersionCheck,
 			Latest:  svc.LatestVersion,
-		}, runCheck, prompt) {
-			return svc.UserInstall
-		}
-		return nil
+		}, runCheck, prompt)
+		return labeledUserCommands(svc.UserInstall, displayName, action)
 	}
 
 	if len(svc.UserInstallUpdates) != len(svc.UserInstall) {
-		if evaluateUpdateChecks(svc.UserInstallUpdates, runCheck, prompt) {
-			return svc.UserInstall
-		}
-		return nil
+		action := evaluateUpdateChecks(svc.UserInstallUpdates, runCheck, prompt)
+		return labeledUserCommands(svc.UserInstall, displayName, action)
 	}
 
-	var cmds []string
+	var cmds []userInstallCommand
 	for i, check := range svc.UserInstallUpdates {
 		if svc.UserInstall[i] == "" {
 			continue
 		}
-		if checkUpdate(check, runCheck, prompt) {
-			cmds = append(cmds, svc.UserInstall[i])
+		action := checkUpdate(check, runCheck, prompt)
+		if action == updateNone {
+			continue
 		}
+		cmds = append(cmds, userInstallCommand{
+			Command: svc.UserInstall[i],
+			Label:   check.Name,
+			Action:  action,
+		})
+	}
+	return cmds
+}
+
+// labeledUserCommands pairs each command with the same label and action, or
+// returns nil when no install or update is needed.
+func labeledUserCommands(commands []string, label string, action updateAction) []userInstallCommand {
+	if action == updateNone {
+		return nil
+	}
+
+	var cmds []userInstallCommand
+	for _, cmd := range commands {
+		if cmd == "" {
+			continue
+		}
+		cmds = append(cmds, userInstallCommand{Command: cmd, Label: label, Action: action})
 	}
 	return cmds
 }
