@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -47,8 +49,7 @@ func runZellijAttach() error {
 
 	installLoginSignalHandler()
 
-	if err := waitForMarker(initReadyMarker, initReadyTimeout(),
-		"[kilo-docker] Waiting for container initialization to finish...\n"); err != nil {
+	if err := waitForMarker(initReadyMarker, initReadyTimeout()); err != nil {
 		return err
 	}
 
@@ -256,17 +257,55 @@ func initReadyTimeout() time.Duration {
 	return timeout
 }
 
-// waitForMarker polls for the existence of a marker file, printing a waiting
-// message every 10 seconds, and returns an error after the timeout expires.
-func waitForMarker(marker string, timeout time.Duration, waitingMsg string) error {
+// progressOutput receives streamed init progress lines. It is a variable so
+// tests can capture output.
+var progressOutput io.Writer = os.Stderr
+
+// progressTail reads complete lines appended to a progress file.
+type progressTail struct {
+	path   string
+	offset int64
+}
+
+// drain returns newly appended complete lines and advances the offset. A
+// partial trailing line is left for the next call.
+func (t *progressTail) drain() []byte {
+	f, err := os.Open(t.path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
+		return nil
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil
+	}
+
+	lastNewline := bytes.LastIndexByte(data, '\n')
+	if lastNewline < 0 {
+		return nil
+	}
+	complete := data[:lastNewline+1]
+	t.offset += int64(len(complete))
+	return complete
+}
+
+// waitForMarker polls for the existence of a marker file while streaming
+// container-init progress, and returns an error after the timeout expires.
+func waitForMarker(marker string, timeout time.Duration) error {
 	if _, err := os.Stat(marker); err == nil {
 		return nil
 	}
 
-	utils.Log(waitingMsg, utils.WithOutput())
+	progress := &progressTail{path: initProgressPath}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		_, _ = progressOutput.Write(progress.drain())
 		if _, err := os.Stat(marker); err == nil {
+			_, _ = progressOutput.Write(progress.drain())
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)

@@ -6,30 +6,39 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mbabic84/kilo-docker/pkg/services"
 )
 
-// stubInstallCmd replaces the real command runner and version checks with
-// no-ops for tests, preventing actual package downloads and network calls.
-// Returns a cleanup function that restores the originals.
+// stubInstallCmd replaces the real command runner, version checks, and
+// progress writer with no-ops for tests, preventing actual package downloads,
+// network calls, and progress-file writes. Returns a cleanup function that
+// restores the originals.
 func stubInstallCmd() func() {
 	origInstall := runInstallCmd
 	origVersion := runVersionCheck
+	origProgress := initProgress
 	runInstallCmd = func(cmd string) error { return nil }
 	runVersionCheck = func(cmd string, homeDir string) string { return "" }
+	initProgress = func(string, ...interface{}) {}
 	return func() {
 		runInstallCmd = origInstall
 		runVersionCheck = origVersion
+		initProgress = origProgress
 	}
 }
 
-// stubVersionCheck replaces the version-check runner with a no-op for tests.
+// stubVersionCheck replaces the version-check runner and progress writer with
+// no-ops for tests.
 func stubVersionCheck() func() {
 	orig := runVersionCheck
+	origProgress := initProgress
 	runVersionCheck = func(cmd string, homeDir string) string { return "" }
-	return func() { runVersionCheck = orig }
+	initProgress = func(string, ...interface{}) {}
+	return func() {
+		runVersionCheck = orig
+		initProgress = origProgress
+	}
 }
 
 func TestExpandHome(t *testing.T) {
@@ -260,7 +269,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 		name        string
 		versions    map[string]string
 		accept      func(string) bool
-		want        bool
+		want        updateAction
 		wantPrompts int
 	}{
 		{
@@ -269,7 +278,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-tea": "0.16.0", "lat-tea": "0.16.0",
 				"cur-mcp": "1.11.0", "lat-mcp": "1.11.0",
 			},
-			want: false,
+			want: updateNone,
 		},
 		{
 			name: "one outdated accepted",
@@ -278,7 +287,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.11.0", "lat-mcp": "1.11.0",
 			},
 			accept:      func(string) bool { return true },
-			want:        true,
+			want:        updateUpdate,
 			wantPrompts: 1,
 		},
 		{
@@ -288,7 +297,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.11.0", "lat-mcp": "1.11.0",
 			},
 			accept:      func(string) bool { return false },
-			want:        false,
+			want:        updateNone,
 			wantPrompts: 1,
 		},
 		{
@@ -298,7 +307,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.10.0", "lat-mcp": "1.11.0",
 			},
 			accept:      func(question string) bool { return strings.Contains(question, "gitea-mcp") },
-			want:        true,
+			want:        updateUpdate,
 			wantPrompts: 2,
 		},
 		{
@@ -308,7 +317,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.10.0", "lat-mcp": "1.11.0",
 			},
 			accept:      func(string) bool { return false },
-			want:        false,
+			want:        updateNone,
 			wantPrompts: 2,
 		},
 		{
@@ -318,7 +327,7 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.11.0", "lat-mcp": "1.11.0",
 			},
 			accept: func(string) bool { return false },
-			want:   true,
+			want:   updateInstall,
 		},
 		{
 			name: "failed latest lookup falls back to install without prompting",
@@ -327,7 +336,17 @@ func TestEvaluateUpdateChecks(t *testing.T) {
 				"cur-mcp": "1.11.0", "lat-mcp": "1.11.0",
 			},
 			accept: func(string) bool { return false },
-			want:   true,
+			want:   updateInstall,
+		},
+		{
+			name: "missing binary wins over available update",
+			versions: map[string]string{
+				"cur-tea": "", "lat-tea": "0.16.0",
+				"cur-mcp": "1.10.0", "lat-mcp": "1.11.0",
+			},
+			accept:      func(string) bool { return true },
+			want:        updateInstall,
+			wantPrompts: 1,
 		},
 	}
 
@@ -399,8 +418,11 @@ func TestSelectUserInstallCommandsInstallsMissingTool(t *testing.T) {
 		t.Fatal("prompt must not be shown when a tool is missing")
 		return false
 	})
-	if len(got) != 1 || got[0] != "install-tool" {
+	if len(got) != 1 || got[0].Command != "install-tool" {
 		t.Errorf("expected a missing UserInstallUpdates tool to trigger installation, got %v", got)
+	}
+	if len(got) == 1 && (got[0].Label != "tool" || got[0].Action != updateInstall) {
+		t.Errorf("unexpected label/action for missing tool: %+v", got[0])
 	}
 }
 
@@ -428,8 +450,11 @@ func TestSelectUserInstallCommandsHonorsPerToolConsent(t *testing.T) {
 	prompt := func(question string) bool { return strings.Contains(question, "tool-a") }
 
 	got := selectUserInstallCommands(svc, run, prompt)
-	if len(got) != 1 || got[0] != "install-a" {
+	if len(got) != 1 || got[0].Command != "install-a" {
 		t.Errorf("expected only the accepted tool's command to run, got %v", got)
+	}
+	if len(got) == 1 && (got[0].Label != "tool-a" || got[0].Action != updateUpdate) {
+		t.Errorf("unexpected label/action for updated tool: %+v", got[0])
 	}
 }
 
@@ -476,15 +501,69 @@ func TestCompareVersions(t *testing.T) {
 	}
 }
 
-func TestVersionCheckBudgetExhausted(t *testing.T) {
-	origDeadline := versionCheckDeadline
-	versionCheckDeadline = time.Now().Add(-time.Second)
-	defer func() { versionCheckDeadline = origDeadline }()
-
-	if versionCheckRemaining() > 0 {
-		t.Fatal("expected an exhausted version-check budget")
+func TestActionWords(t *testing.T) {
+	verb, past, failure := actionWords(updateInstall)
+	if verb != "Installing" || past != "installed" || failure != "Failed to install" {
+		t.Errorf("actionWords(updateInstall) = %q, %q, %q", verb, past, failure)
 	}
-	if got := runVersionCheck("echo hello", t.TempDir()); got != "" {
-		t.Errorf("runVersionCheck with an exhausted budget = %q, want empty", got)
+
+	verb, past, failure = actionWords(updateUpdate)
+	if verb != "Updating" || past != "updated" || failure != "Failed to update" {
+		t.Errorf("actionWords(updateUpdate) = %q, %q, %q", verb, past, failure)
+	}
+}
+
+func TestInitProgressWritesLine(t *testing.T) {
+	origPath := initProgressPath
+	initProgressPath = filepath.Join(t.TempDir(), ".kilo-init-progress")
+	defer func() { initProgressPath = origPath }()
+
+	initProgress("Installing %s...", "gh")
+
+	data, err := os.ReadFile(initProgressPath)
+	if err != nil {
+		t.Fatalf("progress file not written: %v", err)
+	}
+	if got, want := string(data), "[kilo-docker] Installing gh...\n"; got != want {
+		t.Errorf("progress file = %q, want %q", got, want)
+	}
+}
+
+func TestInstallServicesWritesUserProgress(t *testing.T) {
+	origInstall := runInstallCmd
+	origVersion := runVersionCheck
+	origMarker := servicesMarkerPath
+	origProgressPath := initProgressPath
+	runInstallCmd = func(cmd string) error { return nil }
+	runVersionCheck = func(cmd string, homeDir string) string { return "" }
+	servicesMarkerPath = filepath.Join(t.TempDir(), ".kilo-services-installed")
+	initProgressPath = filepath.Join(t.TempDir(), ".kilo-init-progress")
+	t.Cleanup(func() {
+		runInstallCmd = origInstall
+		runVersionCheck = origVersion
+		servicesMarkerPath = origMarker
+		initProgressPath = origProgressPath
+	})
+
+	t.Setenv("KD_SERVICES", "gh")
+
+	if err := installServices(); err != nil {
+		t.Fatalf("installServices() error = %v", err)
+	}
+
+	data, err := os.ReadFile(initProgressPath)
+	if err != nil {
+		t.Fatalf("progress file not written: %v", err)
+	}
+	progress := string(data)
+	for _, want := range []string{
+		"Checking installed tools...",
+		"Installing GitHub CLI + MCP...",
+		"GitHub CLI + MCP installed.",
+		"Service setup complete.",
+	} {
+		if !strings.Contains(progress, want) {
+			t.Errorf("progress = %q, missing %q", progress, want)
+		}
 	}
 }
