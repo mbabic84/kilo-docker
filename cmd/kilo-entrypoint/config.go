@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,9 +53,9 @@ var mcpServerDefaults = map[string]map[string]any{
 		"command": []any{"gitea-mcp", "-t", "stdio"},
 		"enabled": false,
 		"environment": map[string]any{
-			"GITEA_HOST":         "{env:KD_GITEA_HOST}",
-			"GITEA_ACCESS_TOKEN": "{env:KD_MCP_GITEA_TOKEN}",
-			"GITEA_INSECURE":     "{env:KD_GITEA_INSECURE}",
+			"GITEA_HOST":         secretFileRef(secretNameGiteaHost),
+			"GITEA_ACCESS_TOKEN": secretFileRef(secretNameGiteaToken),
+			"GITEA_INSECURE":     secretFileRef(secretNameGiteaInsecure),
 		},
 	},
 	"ainstruct": {
@@ -62,7 +63,7 @@ var mcpServerDefaults = map[string]map[string]any{
 		"url":     "{env:KD_AINSTRUCT_BASE_URL}/mcp",
 		"enabled": false,
 		"headers": map[string]any{
-			"Authorization": "Bearer {env:KD_MCP_AINSTRUCT_TOKEN}",
+			"Authorization": "Bearer " + secretFileRef(secretNameAinstruct),
 		},
 	},
 	"context7": {
@@ -70,7 +71,7 @@ var mcpServerDefaults = map[string]map[string]any{
 		"url":     "https://mcp.context7.com/mcp",
 		"enabled": false,
 		"headers": map[string]any{
-			"CONTEXT7_API_KEY": "{env:KD_MCP_CONTEXT7_TOKEN}",
+			"CONTEXT7_API_KEY": secretFileRef(secretNameContext7),
 		},
 	},
 }
@@ -87,29 +88,39 @@ func isGiteaServiceEnabled() bool {
 }
 
 // mcpEnabledStates computes which MCP servers should be enabled based on
-// service selection and tokens stored in the encrypted store.
-func mcpEnabledStates(servicesEnv string, store TokenStore) map[string]bool {
+// service selection, the auth store, and the user-managed secrets store.
+func mcpEnabledStates(servicesEnv string, auth TokenStore, secrets SecretStore) map[string]bool {
 	return map[string]bool{
 		"playwright": os.Getenv("PLAYWRIGHT_ENABLED") == "1",
 		"gitnexus":   os.Getenv("GITNEXUS_ENABLED") == "1",
 		"github":     strings.Contains(","+servicesEnv+",", ",gh,"),
-		"context7":   store.Get(tokenKeyContext7) != "",
-		"ainstruct":  store.Get(tokenKeyAinstruct) != "",
-		"gitea":      isGiteaServiceEnabledIn(servicesEnv) && store.Get(tokenKeyGiteaToken) != "",
+		"context7":   secrets.Get(secretNameContext7) != "",
+		"ainstruct":  auth.Get(tokenKeyAinstruct) != "",
+		"gitea":      isGiteaServiceEnabledIn(servicesEnv) && secrets.Get(secretNameGiteaToken) != "",
 	}
 }
 
-// applyMCPEnabledFromEnv updates opencode.json MCP enabled states by reading tokens
-// from encrypted storage. It does NOT read from environment variables for security -
-// tokens are only available in env vars during the Kilo session managed by kilo-wrapper.sh.
-//
-// This function reads tokens directly from the encrypted file to determine which MCP
-// servers should be enabled, ensuring consistent behavior whether called during startup
-// or manually.
+// userIDForHome reads the persisted user ID from the given home directory.
+func userIDForHome(homeDir string) string {
+	if homeDir == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(homeDir, ".local/share/kilo-docker/.user-config.json"))
+	if err != nil {
+		return ""
+	}
+	var config map[string]string
+	if err := json.Unmarshal(data, &config); err != nil {
+		return ""
+	}
+	return config["userID"]
+}
+
+// applyMCPEnabledFromEnv auto-detects the user home and applies MCP enabled
+// states.
 func applyMCPEnabledFromEnv(homeDir string) error {
 	utils.Log("[MCP Config] Starting MCP enabled state application\n")
 
-	// Auto-detect homeDir
 	if homeDir == "" {
 		utils.Log("[MCP Config] homeDir not provided, auto-detecting via loadUserConfig()\n")
 		homeDir, _, _, _ = loadUserConfig()
@@ -118,38 +129,64 @@ func applyMCPEnabledFromEnv(homeDir string) error {
 		}
 	}
 
+	userID := userIDForHome(homeDir)
+	if userID == "" {
+		_, _, _, userID = loadUserConfig()
+	}
+	return applyMCPEnabledFromEnvForUser(homeDir, userID)
+}
+
+// applyMCPEnabledFromEnvForUser updates kilo.jsonc MCP enabled states by
+// reading the auth store and the user-managed secrets store. It does NOT read
+// secret values from environment variables.
+//
+// This function reads stores directly to determine which MCP servers should be
+// enabled, ensuring consistent behavior whether called during startup or
+// manually.
+func applyMCPEnabledFromEnvForUser(homeDir, userID string) error {
 	// Determine enabled states for env-var-controlled servers
 	servicesEnv := os.Getenv("KD_SERVICES")
 
-	// context7, ainstruct, and gitea tokens are read from encrypted storage only
-	var store TokenStore
+	var authStore TokenStore
+	var secretStore SecretStore
 
 	if homeDir != "" {
-		_, _, _, userID := loadUserConfig()
 		if userID != "" {
 			var loadErr error
-			store, loadErr = loadTokenStore(homeDir, userID)
+			authStore, loadErr = loadTokenStore(homeDir, userID)
 			if loadErr != nil {
-				utils.Log("[MCP Config] Failed to load encrypted tokens: %v\n", loadErr)
+				if !os.IsNotExist(loadErr) {
+					return fmt.Errorf("cannot read auth store: %w", loadErr)
+				}
+				authStore = TokenStore{}
 			} else {
-				utils.Log("[MCP Config] Loaded tokens from encrypted storage\n")
+				utils.Log("[MCP Config] Loaded auth store\n")
+			}
+
+			secretStore, loadErr = loadSecretStore(homeDir, userID)
+			if loadErr != nil {
+				if !os.IsNotExist(loadErr) {
+					return fmt.Errorf("cannot read secrets store: %w", loadErr)
+				}
+				secretStore = newSecretStore()
+			} else {
+				utils.Log("[MCP Config] Loaded secrets store\n")
 			}
 		} else {
-			utils.Log("[MCP Config] No userID available to decrypt tokens\n")
+			utils.Log("[MCP Config] No userID available to decrypt secrets\n")
 		}
 	} else {
-		utils.Log("[MCP Config] No homeDir available to load encrypted tokens\n")
+		utils.Log("[MCP Config] No homeDir available to load secrets\n")
 	}
 
-	enabled := mcpEnabledStates(servicesEnv, store)
+	enabled := mcpEnabledStates(servicesEnv, authStore, secretStore)
 
 	if isGiteaServiceEnabledIn(servicesEnv) && !enabled["gitea"] {
-		utils.LogWarn("[MCP Config] Gitea enabled but no token configured; run kilo-entrypoint mcp-tokens\n")
+		utils.LogWarn("[MCP Config] Gitea enabled but no token configured; run kilo-entrypoint secrets setup mcp\n")
 	}
 
-	utils.Log("[MCP Config] Environment check - PLAYWRIGHT_ENABLED=%v, GITNEXUS_ENABLED=%v, context7=[%d chars], ainstruct=[%d chars], gitea=[%d chars]\n",
-		enabled["playwright"], enabled["gitnexus"],
-		len(store.Get(tokenKeyContext7)), len(store.Get(tokenKeyAinstruct)), len(store.Get(tokenKeyGiteaToken)))
+	utils.Log("[MCP Config] Environment check - PLAYWRIGHT_ENABLED=%v, GITNEXUS_ENABLED=%v\n",
+		enabled["playwright"], enabled["gitnexus"])
 	utils.Log("[MCP Config] Determined enabled states - playwright=%v, gitnexus=%v, context7=%v, ainstruct=%v, gitea=%v\n",
 		enabled["playwright"], enabled["gitnexus"], enabled["context7"], enabled["ainstruct"], enabled["gitea"])
 
@@ -202,7 +239,7 @@ func updateMCPEnabledStates(configPath string, enabled map[string]bool) error {
 		utils.LogError("[MCP Config] Failed to read config file: %v\n", err)
 		return err
 	}
-	data = stripJSONCComments(data)
+	data = stripJSONCTrailingCommas(stripJSONCComments(data))
 	utils.Log("[MCP Config] Config file read successfully (%d bytes)\n", len(data))
 
 	var config map[string]any
@@ -263,16 +300,9 @@ func updateMCPEnabledStates(configPath string, enabled map[string]bool) error {
 		return err
 	}
 
-	tmpPath := configPath + ".tmp"
-	utils.Log("[MCP Config] Writing to temp file: %s\n", tmpPath)
-	if err := os.WriteFile(tmpPath, out, 0o600); err != nil {
-		utils.LogError("[MCP Config] Failed to write temp file: %v\n", err)
-		return err
-	}
-
-	utils.Log("[MCP Config] Renaming temp file to: %s\n", configPath)
-	if err := os.Rename(tmpPath, configPath); err != nil {
-		utils.LogError("[MCP Config] Failed to rename temp file: %v\n", err)
+	utils.Log("[MCP Config] Writing config atomically: %s\n", configPath)
+	if err := utils.WriteFileAtomic(configPath, out, 0o600); err != nil {
+		utils.LogError("[MCP Config] Failed to write config: %v\n", err)
 		return err
 	}
 
@@ -288,7 +318,7 @@ func ensureMCPEntry(configPath, name string, entryDef map[string]any) error {
 	if err != nil {
 		return err
 	}
-	data = stripJSONCComments(data)
+	data = stripJSONCTrailingCommas(stripJSONCComments(data))
 
 	var configObj map[string]any
 	if err := json.Unmarshal(data, &configObj); err != nil {
@@ -319,11 +349,7 @@ func ensureMCPEntry(configPath, name string, entryDef map[string]any) error {
 		return err
 	}
 
-	tmpPath := configPath + ".tmp"
-	if err := os.WriteFile(tmpPath, out, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, configPath)
+	return utils.WriteFileAtomic(configPath, out, 0o600)
 }
 
 // migrateContext7Header migrates the old Context7 authorization header format
@@ -337,7 +363,7 @@ func migrateContext7Header(configPath string) error {
 		}
 		return err
 	}
-	data = stripJSONCComments(data)
+	data = stripJSONCTrailingCommas(stripJSONCComments(data))
 
 	var config map[string]any
 	if err := json.Unmarshal(data, &config); err != nil {
@@ -400,11 +426,7 @@ func migrateContext7Header(configPath string) error {
 			return err
 		}
 
-		tmpPath := configPath + ".tmp"
-		if err := os.WriteFile(tmpPath, out, 0o600); err != nil {
-			return err
-		}
-		if err := os.Rename(tmpPath, configPath); err != nil {
+		if err := utils.WriteFileAtomic(configPath, out, 0o600); err != nil {
 			return err
 		}
 	}

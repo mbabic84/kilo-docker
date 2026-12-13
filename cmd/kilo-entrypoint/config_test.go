@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -104,6 +105,42 @@ func TestStripJSONCCommentsParsesRealisticConfig(t *testing.T) {
 	}
 }
 
+func TestTemplateConfigIsValidJSONC(t *testing.T) {
+	data, err := os.ReadFile("../../configs/kilo.jsonc")
+	if err != nil {
+		t.Fatalf("reading config template: %v", err)
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal(stripJSONCComments(data), &cfg); err != nil {
+		t.Fatalf("config template is not valid JSONC: %v", err)
+	}
+
+	text := string(stripJSONCComments(data))
+	for _, old := range []string{"{env:KD_MCP_", "{env:KD_GITEA_"} {
+		if strings.Contains(text, old) {
+			t.Errorf("config template still contains legacy reference %q", old)
+		}
+	}
+	for _, ref := range []string{
+		"{file:/run/kilo/secrets/ainstruct-token}",
+		"{file:/run/kilo/secrets/context7-token}",
+		"{file:/run/kilo/secrets/gitea-host}",
+		"{file:/run/kilo/secrets/gitea-token}",
+		"{file:/run/kilo/secrets/gitea-insecure}",
+	} {
+		if !strings.Contains(text, ref) {
+			t.Errorf("config template is missing %q", ref)
+		}
+	}
+	if !strings.Contains(text, "{env:KD_AINSTRUCT_BASE_URL}") {
+		t.Error("config template must keep the non-secret Ainstruct base URL reference")
+	}
+	if !strings.Contains(text, "/etc/kilo/secrets.key") {
+		t.Error("config template must deny access to the host secrets key")
+	}
+}
+
 func TestMCPEnabledStatesGiteaMatrix(t *testing.T) {
 	t.Setenv("PLAYWRIGHT_ENABLED", "")
 	t.Setenv("GITNEXUS_ENABLED", "")
@@ -124,11 +161,11 @@ func TestMCPEnabledStatesGiteaMatrix(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := TokenStore{}
+			secrets := newSecretStore()
 			if tc.token != "" {
-				store.Set(tokenKeyGiteaToken, tc.token)
+				secrets.Set(secretNameGiteaToken, tc.token)
 			}
-			enabled := mcpEnabledStates(tc.services, store)
+			enabled := mcpEnabledStates(tc.services, TokenStore{}, secrets)
 			if got := enabled["gitea"]; got != tc.want {
 				t.Errorf("gitea enabled = %v, want %v", got, tc.want)
 			}
@@ -140,11 +177,12 @@ func TestMCPEnabledStatesStillUsesStoredMCPTokens(t *testing.T) {
 	t.Setenv("PLAYWRIGHT_ENABLED", "1")
 	t.Setenv("GITNEXUS_ENABLED", "")
 
-	store := TokenStore{}
-	store.Set(tokenKeyContext7, "ctx7")
-	store.Set(tokenKeyAinstruct, "ainstruct")
+	auth := TokenStore{}
+	auth.Set(tokenKeyAinstruct, "ainstruct")
+	secrets := newSecretStore()
+	secrets.Set(secretNameContext7, "ctx7")
 
-	enabled := mcpEnabledStates("gh", store)
+	enabled := mcpEnabledStates("gh", auth, secrets)
 
 	if !enabled["context7"] {
 		t.Error("context7 should be enabled when a token is stored")
@@ -204,9 +242,9 @@ func TestEnsureMCPEntryInsertsGiteaDefaults(t *testing.T) {
 		t.Fatalf("environment = %v, want object", entry["environment"])
 	}
 	wantEnv := map[string]string{
-		"GITEA_HOST":         "{env:KD_GITEA_HOST}",
-		"GITEA_ACCESS_TOKEN": "{env:KD_MCP_GITEA_TOKEN}",
-		"GITEA_INSECURE":     "{env:KD_GITEA_INSECURE}",
+		"GITEA_HOST":         "{file:/run/kilo/secrets/gitea-host}",
+		"GITEA_ACCESS_TOKEN": "{file:/run/kilo/secrets/gitea-token}",
+		"GITEA_INSECURE":     "{file:/run/kilo/secrets/gitea-insecure}",
 	}
 	for key, want := range wantEnv {
 		if environment[key] != want {

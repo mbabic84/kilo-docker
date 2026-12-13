@@ -186,6 +186,10 @@ func runUserInit() error {
 
 	migrateContainerPaths(homeDir)
 
+	// Create the tmpfs directory Kilo reads materialized secret files from.
+	// /run is root-owned, so only root-side init can create it.
+	createSecretsRuntimeDir(puid, pgid)
+
 	// Update .bashrc managed section based on KD_SERVICES (nvm, uv)
 	updateBashrcManaged(homeDir)
 
@@ -393,6 +397,26 @@ func copyFileIfMissing(src, dst string) {
 	_ = os.MkdirAll(filepath.Dir(dst), 0o700)
 	_ = os.WriteFile(dst, data, 0o600)
 	utils.Log("[userinit] Copied %s\n", filepath.Base(src))
+}
+
+// createSecretsRuntimeDir creates the tmpfs directory that holds materialized
+// secret files and hands it to the container user.
+func createSecretsRuntimeDir(uid, gid int) {
+	parent := filepath.Dir(secretsRuntimeDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		utils.LogWarn("[userinit] failed to create %s: %v\n", parent, err)
+		return
+	}
+	if err := os.MkdirAll(secretsRuntimeDir, 0o700); err != nil {
+		utils.LogWarn("[userinit] failed to create %s: %v\n", secretsRuntimeDir, err)
+		return
+	}
+	if err := os.Chmod(secretsRuntimeDir, 0o700); err != nil {
+		utils.LogWarn("[userinit] failed to chmod %s: %v\n", secretsRuntimeDir, err)
+	}
+	if err := os.Chown(secretsRuntimeDir, uid, gid); err != nil {
+		utils.LogWarn("[userinit] failed to chown %s: %v\n", secretsRuntimeDir, err)
+	}
 }
 
 // initTokens merges the MCP token from login with any existing encrypted
