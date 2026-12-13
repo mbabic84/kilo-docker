@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,5 +140,48 @@ func TestTokenStoreReencryptsWithHostKey(t *testing.T) {
 	}
 	if _, err := decryptAES(data, userID); err == nil {
 		t.Error("token store still decrypts with the legacy user-ID key")
+	}
+}
+
+func TestSecretStoreReencryptsWithHostKey(t *testing.T) {
+	home := secretsTestHome(t)
+	userID := "user-1"
+
+	store := newSecretStore()
+	store.Set("context7-token", "ctx7")
+	plaintext, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := encryptAES(plaintext, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretsFilePath(home), legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hostKey := strings.Repeat("12", 32)
+	path := filepath.Join(t.TempDir(), "secrets.key")
+	writeTestHostKey(t, path, hostKey)
+	useHostSecretsKeyPath(t, path)
+
+	loaded, err := loadSecretStore(home, userID)
+	if err != nil {
+		t.Fatalf("loadSecretStore() error = %v", err)
+	}
+	if got := loaded.Get("context7-token"); got != "ctx7" {
+		t.Errorf("context7-token = %q, want ctx7", got)
+	}
+
+	data, err := os.ReadFile(secretsFilePath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decryptAES(data, hostKey); err != nil {
+		t.Errorf("secrets store was not re-encrypted with the host key: %v", err)
+	}
+	if _, err := decryptAES(data, userID); err == nil {
+		t.Error("secrets store still decrypts with the legacy user-ID key")
 	}
 }
