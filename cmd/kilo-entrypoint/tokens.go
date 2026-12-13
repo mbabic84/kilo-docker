@@ -15,15 +15,11 @@ import (
 type TokenStore map[string]string
 
 const (
-	tokenKeyContext7      = "KD_MCP_CONTEXT7_TOKEN"
-	tokenKeyAinstruct     = "KD_MCP_AINSTRUCT_TOKEN"
-	tokenKeySync          = "KD_AINSTRUCT_SYNC_TOKEN"
-	tokenKeySyncRefresh   = "KD_AINSTRUCT_SYNC_REFRESH_TOKEN"
-	tokenKeySyncExpiry    = "KD_AINSTRUCT_SYNC_TOKEN_EXPIRY"
-	tokenKeyPATExtiry     = "KD_AINSTRUCT_PAT_EXPIRY"
-	tokenKeyGiteaToken    = "KD_MCP_GITEA_TOKEN"
-	tokenKeyGiteaHost     = "KD_GITEA_HOST"
-	tokenKeyGiteaInsecure = "KD_GITEA_INSECURE"
+	tokenKeyAinstruct   = "KD_MCP_AINSTRUCT_TOKEN"
+	tokenKeySync        = "KD_AINSTRUCT_SYNC_TOKEN"
+	tokenKeySyncRefresh = "KD_AINSTRUCT_SYNC_REFRESH_TOKEN"
+	tokenKeySyncExpiry  = "KD_AINSTRUCT_SYNC_TOKEN_EXPIRY"
+	tokenKeyPATExtiry   = "KD_AINSTRUCT_PAT_EXPIRY"
 )
 
 // Get returns the value for key, or "" when unset.

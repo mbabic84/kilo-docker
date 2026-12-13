@@ -187,7 +187,6 @@ func refreshPATOnly() error {
 	if loadErr != nil {
 		store = TokenStore{}
 	}
-	store.Set(tokenKeyContext7, set.context7)
 	store.Set(tokenKeyAinstruct, pat)
 	store.Set(tokenKeySync, set.accessToken)
 	store.Set(tokenKeySyncRefresh, set.refreshToken)

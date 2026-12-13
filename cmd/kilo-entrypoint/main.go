@@ -9,8 +9,8 @@
 //	update-config   Download config template, merge with existing config
 //	backup          Create tar.gz of KILO_HOME
 //	restore         Extract tar.gz into KILO_HOME with ownership fix
-//	mcp-config      Apply MCP enabled states from KD_MCP_* env vars
-//	mcp-tokens      Interactive token management
+//	mcp-config      Apply MCP enabled states from encrypted stores
+//	secrets         Manage config secrets and materialize runtime files
 //	sync            Start ainstruct file watcher + REST sync
 //	resync          Delete all remote documents and re-push local files
 package main
@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -31,18 +30,16 @@ import (
 // Any argument NOT in this map is passed through to exec.LookPath for
 // direct binary execution (e.g. "kilo", "sh", "bash").
 var subcommands = map[string]bool{
-	"update-config":   true,
-	"backup":          true,
-	"restore":         true,
-	"mcp-config":      true,
-	"mcp-tokens":      true,
-	"sync":            true,
-	"resync":          true,
-	"zellij-attach":   true,
-	"print-env":       true,
-	"custom-envs":     true,
-	"completions":     true,
-	"help":            true,
+	"update-config": true,
+	"backup":        true,
+	"restore":       true,
+	"mcp-config":    true,
+	"secrets":       true,
+	"sync":          true,
+	"resync":        true,
+	"zellij-attach": true,
+	"completions":   true,
+	"help":          true,
 }
 
 // entrypointArgs captures the result of parsing kilo-entrypoint command-line
@@ -100,15 +97,13 @@ func printHelp() {
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "update-config", "Download config template, merge with existing config"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "backup [path]", "Create tar.gz of KILO_HOME (default: /tmp/backup.tar.gz)"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "restore [path]", "Extract tar.gz into KILO_HOME with ownership fix"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "mcp-config", "Apply MCP enabled states from encrypted token storage"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "mcp-tokens", "Interactive token management"))
+	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "mcp-config", "Apply MCP enabled states from encrypted stores"))
+	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "secrets", "Manage config secrets and materialize runtime files"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync", "Start ainstruct file watcher + REST sync"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync ls", "List all ainstruct sync files"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync rm <file>", "Remove a specific sync file (local and remote)"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "resync", "Delete all remote documents and re-push local files"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "zellij-attach", "Attach to existing zellij session"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "print-env", "Print export statements for current tokens and custom envs"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "custom-envs", "Manage user-defined custom environment variables"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "completions <shell>", "Generate shell completion scripts"))
 
 	var exLines []string
@@ -128,12 +123,14 @@ func printHelp() {
 		"Subcommands:",
 		strings.Join(cmdLines, "\n"),
 		"",
-		"Custom Envs Subcommands:",
-		fmt.Sprintf("  %-*s %s", w-2, "custom-envs list", "List all custom envs (keys + masked values)"),
-		fmt.Sprintf("  %-*s %s", w-2, "custom-envs get <key>", "Print raw value of a custom env to stdout"),
-		fmt.Sprintf("  %-*s %s", w-2, "custom-envs add <key> <value>", "Add a new custom env"),
-		fmt.Sprintf("  %-*s %s", w-2, "custom-envs edit <key> <value>", "Edit an existing custom env"),
-		fmt.Sprintf("  %-*s %s", w-2, "custom-envs remove <key>", "Remove a custom env"),
+		"Secrets Subcommands:",
+		fmt.Sprintf("  %-*s %s", w-2, "secrets list", "List secrets (names + masked values)"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets set <name>", "Prompt for a value and save a secret"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets unset <name>", "Remove a secret"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets setup mcp", "Guided Context7 and Gitea setup"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets migrate", "Import legacy stores and rewrite config"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets run --env T=S -- <cmd>", "Run a command with selected secrets"),
+		fmt.Sprintf("  %-*s %s", w-2, "secrets path <name>", "Print the materialized file path"),
 		"",
 		"Examples:",
 		strings.Join(exLines, "\n"),
@@ -198,10 +195,10 @@ Examples:
 	case "mcp-config":
 		help = `Usage: kilo-entrypoint mcp-config
 
-Apply MCP enabled states from encrypted token storage.
+Apply MCP enabled states from encrypted storage.
 
-This reads the encrypted tokens and KD_MCP_* environment variables,
-then updates the local MCP configuration accordingly.
+This reads the auth store and the user-managed secrets store, then
+updates the local MCP configuration accordingly.
 
 Options:
   -h, --help            Show this help message
@@ -210,25 +207,58 @@ Examples:
   kilo-entrypoint mcp-config
   kilo-entrypoint mcp-config -h
 `
-	case "mcp-tokens":
-		help = `Usage: kilo-entrypoint mcp-tokens
+	case "secrets":
+		help = `Usage: kilo-entrypoint secrets <command>
 
-Interactive token management for MCP services.
+Manage config secrets and materialize the files Kilo reads through
+{file:/run/kilo/secrets/...} references.
 
-Prompts for and stores Context7, Ainstruct, and other MCP tokens
-in an encrypted file under KILO_HOME.
-
-When the gitea service (--gitea) is enabled, also prompts for the
-Gitea host, access token, and TLS verification setting. Values set via
-KD_GITEA_HOST, KD_MCP_GITEA_TOKEN, and KD_GITEA_INSECURE take
-precedence and skip their prompt.
+Commands:
+  list                  List secrets (names + masked values)
+  set <name>            Prompt for a value and save a secret
+  unset <name>          Remove a secret
+  setup mcp             Guided Context7 and Gitea setup
+  migrate               Import legacy stores and rewrite config
+  materialize           Write runtime secret files (internal)
+  run --env T=S -- cmd  Run a command with selected secrets in its env
+  path <name>           Print the materialized file path
 
 Options:
   -h, --help            Show this help message
 
 Examples:
-  kilo-entrypoint mcp-tokens
-  kilo-entrypoint mcp-tokens -h
+  kilo-entrypoint secrets list
+  kilo-entrypoint secrets setup mcp
+  kilo-entrypoint secrets set OPENROUTER_API_KEY
+  kilo-entrypoint secrets -h
+`
+	case "secrets setup":
+		help = `Usage: kilo-entrypoint secrets setup mcp
+
+Guided setup for MCP credentials.
+
+Prompts for the Context7 API key and, when the gitea service
+(--gitea) is enabled, the Gitea host, access token, and TLS
+verification setting. Values are stored in the encrypted secrets
+store and written to /run/kilo/secrets for kilo.jsonc.
+
+Examples:
+  kilo-entrypoint secrets setup mcp
+  kilo-entrypoint secrets setup -h
+`
+	case "secrets run":
+		help = `Usage: kilo-entrypoint secrets run --env TARGET=SECRET [--env ...] -- <command>
+
+Run a command with selected secrets exposed as environment variables.
+Values are never printed. Use this for one-time tool logins such as
+the tea CLI.
+
+Examples:
+  kilo-entrypoint secrets run \
+    --env GITEA_SERVER_URL=gitea-host \
+    --env GITEA_SERVER_TOKEN=gitea-token \
+    -- tea login add
+  kilo-entrypoint secrets run -h
 `
 	case "sync":
 		help = `Usage: kilo-entrypoint sync [command]
@@ -307,116 +337,6 @@ Examples:
   kilo-entrypoint zellij-attach
   kilo-entrypoint zellij-attach -h
 `
-	case "print-env":
-		help = `Usage: kilo-entrypoint print-env
-
-Print export statements for the currently stored tokens and custom envs.
-
-Output is suitable for eval-ing in a shell.
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint print-env
-  kilo-entrypoint print-env -h
-`
-	case "custom-envs":
-		help = `Usage: kilo-entrypoint custom-envs <command>
-
-Manage user-defined custom environment variables.
-
-Custom envs are stored encrypted and can be printed via print-env.
-
-Commands:
-  list                  List all custom envs (keys + masked values)
-  get <key>             Print raw value of a custom env to stdout
-  add <key> <value>     Add a new custom env
-  edit <key> <value>    Edit an existing custom env
-  remove <key>          Remove a custom env
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs list
-  kilo-entrypoint custom-envs get MY_VAR
-  kilo-entrypoint custom-envs -h
-`
-	case "custom-envs list":
-		help = `Usage: kilo-entrypoint custom-envs list
-
-List all custom envs with masked values.
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs list
-  kilo-entrypoint custom-envs list -h
-`
-	case "custom-envs get":
-		help = `Usage: kilo-entrypoint custom-envs get <key>
-
-Print the raw value of a custom env to stdout.
-
-Arguments:
-  <key>                 Name of the custom env
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs get MY_VAR
-  kilo-entrypoint custom-envs get -h
-`
-	case "custom-envs add":
-		help = `Usage: kilo-entrypoint custom-envs add <key> <value>
-
-Add a new custom env.
-
-Arguments:
-  <key>                 Name of the custom env
-  <value>               Value of the custom env
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs add MY_VAR my-value
-  kilo-entrypoint custom-envs add -h
-`
-	case "custom-envs edit":
-		help = `Usage: kilo-entrypoint custom-envs edit <key> <value>
-
-Edit an existing custom env.
-
-Arguments:
-  <key>                 Name of the custom env
-  <value>               New value of the custom env
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs edit MY_VAR new-value
-  kilo-entrypoint custom-envs edit -h
-`
-	case "custom-envs remove":
-		help = `Usage: kilo-entrypoint custom-envs remove <key>
-
-Remove a custom env.
-
-Arguments:
-  <key>                 Name of the custom env
-
-Options:
-  -h, --help            Show this help message
-
-Examples:
-  kilo-entrypoint custom-envs remove MY_VAR
-  kilo-entrypoint custom-envs remove -h
-`
 	case "completions":
 		help = `Usage: kilo-entrypoint completions <shell>
 
@@ -447,58 +367,6 @@ Examples:
 		help = fmt.Sprintf("Unknown command: %s\nRun 'kilo-entrypoint help' for usage.\n", command)
 	}
 	fmt.Fprintf(os.Stderr, "%s\n", help)
-}
-
-func runPrintEnv() {
-	homeDir, _, _, userID := loadUserConfig()
-	if homeDir == "" || userID == "" {
-		return
-	}
-
-	store, err := loadTokenStore(homeDir, userID)
-	if err != nil {
-		return
-	}
-
-	fmt.Printf("export KD_MCP_CONTEXT7_TOKEN=%q\n", store.Get(tokenKeyContext7))
-	fmt.Printf("export KD_MCP_AINSTRUCT_TOKEN=%q\n", store.Get(tokenKeyAinstruct))
-	if patExpiry := store.Get(tokenKeyPATExtiry); patExpiry != "" {
-		fmt.Printf("export KD_AINSTRUCT_PAT_EXPIRY=%q\n", patExpiry)
-	} else {
-		fmt.Printf("# KD_AINSTRUCT_PAT_EXPIRY not set\n")
-	}
-
-	// Gitea values are always exported, even when empty, so a stale value from
-	// a previous session cannot leak into the current one.
-	fmt.Printf("export KD_MCP_GITEA_TOKEN=%q\n", store.Get(tokenKeyGiteaToken))
-	fmt.Printf("export KD_GITEA_HOST=%q\n", store.Get(tokenKeyGiteaHost))
-	fmt.Printf("export KD_GITEA_INSECURE=%q\n", store.Get(tokenKeyGiteaInsecure))
-	// tea reads these native variables instead of the KD_* ones.
-	fmt.Printf("export GITEA_SERVER_URL=%q\n", store.Get(tokenKeyGiteaHost))
-	fmt.Printf("export GITEA_SERVER_TOKEN=%q\n", store.Get(tokenKeyGiteaToken))
-
-	customEnvs, err := loadCustomEnvs(homeDir, userID)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			utils.Log("[kilo-docker] Failed to load custom envs: %v\n", err)
-		}
-		return
-	}
-
-	if len(customEnvs) == 0 {
-		return
-	}
-
-	utils.Log("[kilo-docker] Loading %d custom envs\n", len(customEnvs))
-
-	keys := make([]string, 0, len(customEnvs))
-	for k := range customEnvs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Printf("export %s=%q\n", k, customEnvs[k])
-	}
 }
 
 func main() {
@@ -599,11 +467,6 @@ func main() {
 			utils.LogError("[main] mcp-config error: %v\n", err, utils.WithOutput())
 			os.Exit(1)
 		}
-	case "mcp-tokens":
-		if err := runMCPTokens(); err != nil {
-			utils.LogError("[main] mcp-tokens error: %v\n", err, utils.WithOutput())
-			os.Exit(1)
-		}
 	case "sync":
 		if len(parsed.args) < 1 {
 			runSyncMode()
@@ -649,62 +512,20 @@ func main() {
 			utils.LogError("[main] zellij-attach error: %v\n", err, utils.WithOutput())
 			os.Exit(1)
 		}
-	case "print-env":
-		runPrintEnv()
+	case "secrets":
+		if err := runSecretsCommand(parsed.args); err != nil {
+			utils.LogError("[main] secrets error: %v\n", err, utils.WithOutput())
+			os.Exit(1)
+		}
 	case "completions":
 		handleCompletions(parsed.args)
-	case "custom-envs":
-		if len(parsed.args) > 0 && parsed.args[0] == "--complete" {
-			showCustomEnvsCompletions()
-			return
-		}
-		homeDir, _, _, userID := loadUserConfig()
-		if homeDir == "" || userID == "" {
-			utils.LogError("[kilo-docker] No user config found\n", utils.WithOutput())
-			os.Exit(1)
-		}
-		if len(parsed.args) < 1 {
-			utils.LogError("[kilo-docker] custom-envs requires a subcommand: list, get, add, edit, remove\n", utils.WithOutput())
-			os.Exit(1)
-		}
-		switch parsed.args[0] {
-		case "list":
-			runCustomEnvsList(homeDir, userID)
-		case "get":
-			if len(parsed.args) < 2 {
-				utils.LogError("[kilo-docker] custom-envs get requires a key\n", utils.WithOutput())
-				os.Exit(1)
-			}
-			runCustomEnvsGet(homeDir, userID, parsed.args[1])
-		case "add":
-			if len(parsed.args) < 3 {
-				utils.LogError("[kilo-docker] custom-envs add requires a key and value\n", utils.WithOutput())
-				os.Exit(1)
-			}
-			runCustomEnvsAdd(homeDir, userID, parsed.args[1], parsed.args[2])
-		case "edit":
-			if len(parsed.args) < 3 {
-				utils.LogError("[kilo-docker] custom-envs edit requires a key and value\n", utils.WithOutput())
-				os.Exit(1)
-			}
-			runCustomEnvsEdit(homeDir, userID, parsed.args[1], parsed.args[2])
-		case "remove":
-			if len(parsed.args) < 2 {
-				utils.LogError("[kilo-docker] custom-envs remove requires a key\n", utils.WithOutput())
-				os.Exit(1)
-			}
-			runCustomEnvsRemove(homeDir, userID, parsed.args[1])
-		default:
-			utils.LogError("[kilo-docker] unknown custom-envs subcommand: %s\n", parsed.args[0], utils.WithOutput())
-			os.Exit(1)
-		}
 	}
 }
 
 // commandWithSubcommand builds a help command key from a command and its args.
 // It mirrors the nested-command handling in kilo-docker: commands that accept
-// nested subcommands (sync, custom-envs) return "<command> <subcommand>" when
-// the first argument is a valid nested subcommand.
+// nested subcommands (sync, secrets) return "<command> <subcommand>" when the
+// first argument is a valid nested subcommand.
 func commandWithSubcommand(command string, args []string) string {
 	if len(args) == 0 {
 		return command
@@ -714,8 +535,8 @@ func commandWithSubcommand(command string, args []string) string {
 		if args[0] == "ls" || args[0] == "rm" {
 			return command + " " + args[0]
 		}
-	case "custom-envs":
-		if args[0] == "list" || args[0] == "get" || args[0] == "add" || args[0] == "edit" || args[0] == "remove" {
+	case "secrets":
+		if args[0] == "setup" || args[0] == "run" {
 			return command + " " + args[0]
 		}
 	}
