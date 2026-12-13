@@ -10,6 +10,10 @@ import (
 // Actual container home is dynamically generated as /home/kd-<hash>.
 const KiloHome = "/home/kd-default"
 
+// ContainerSecretsKeyPath is where kilo-docker mounts the host-generated
+// secrets key used for at-rest encryption of the container stores.
+const ContainerSecretsKeyPath = "/etc/kilo/secrets.key"
+
 const (
 	AinstructBaseURL    = "https://ainstruct-dev.kralicinora.cz"
 	AinstructAPIBaseURL = AinstructBaseURL + "/api/v1"

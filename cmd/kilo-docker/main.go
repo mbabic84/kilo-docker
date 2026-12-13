@@ -269,6 +269,18 @@ func runContainer(cfg config) {
 		}
 	}
 
+	// Generate or load the host key used for at-rest encryption of the
+	// container stores. A missing key is created here; any failure means the
+	// stores may be encrypted with a key we cannot use, so refuse to start
+	// instead of silently downgrading to the legacy user-ID-derived key.
+	keyPath, err := ensureHostSecretsKey()
+	if err != nil {
+		utils.LogError("[kilo-docker] Host secrets key unavailable: %v\n", err, utils.WithOutput())
+		os.Exit(1)
+	}
+	utils.Log("[kilo-docker] Using host secrets key: %s\n", keyPath)
+	hostSecretsKeyFile = keyPath
+
 	containerArgs := buildContainerArgs(cfg, dataVolume, workspace, containerName, containerState)
 
 	image := repoURL + ":latest"
