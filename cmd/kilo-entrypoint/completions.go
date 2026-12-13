@@ -26,13 +26,13 @@ func handleCompletions(args []string) {
 }
 
 const bashCompletionScript = `_kilo_entrypoint_completions() {
-    local cur prev commands sync_subcommands custom_envs_subcommands
+    local cur prev commands sync_subcommands secrets_subcommands
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="update-config backup restore mcp-config mcp-tokens sync resync zellij-attach print-env custom-envs help completions"
+    commands="update-config backup restore mcp-config secrets sync resync zellij-attach help completions"
     sync_subcommands="ls rm"
-    custom_envs_subcommands="list get add edit remove"
+    secrets_subcommands="list set unset setup migrate materialize run path"
 
     # Top-level command completion (kilo-entrypoint <TAB>)
     if [ "${COMP_CWORD}" -eq 1 ]; then
@@ -47,17 +47,21 @@ const bashCompletionScript = `_kilo_entrypoint_completions() {
                 return 0
             fi
             ;;
-        custom-envs)
+        secrets)
             if [ "${COMP_CWORD}" -eq 2 ]; then
-                COMPREPLY=( $(compgen -W "$custom_envs_subcommands" -- "$cur") )
+                COMPREPLY=( $(compgen -W "$secrets_subcommands" -- "$cur") )
                 return 0
             fi
             if [ "${COMP_CWORD}" -eq 3 ]; then
                 case "${COMP_WORDS[2]}" in
-                    get|edit|remove)
-                        local custom_env_keys
-                        custom_env_keys=$(kilo-entrypoint custom-envs --complete 2>/dev/null)
-                        COMPREPLY=( $(compgen -W "$custom_env_keys" -- "$cur") )
+                    setup)
+                        COMPREPLY=( $(compgen -W "mcp" -- "$cur") )
+                        return 0
+                        ;;
+                    unset|path)
+                        local secret_names
+                        secret_names=$(kilo-entrypoint secrets --complete 2>/dev/null)
+                        COMPREPLY=( $(compgen -W "$secret_names" -- "$cur") )
                         return 0
                         ;;
                 esac
@@ -83,13 +87,11 @@ _kilo_entrypoint() {
         'update-config:Download config template, merge with existing config'
         'backup:Create tar.gz of KILO_HOME'
         'restore:Extract tar.gz into KILO_HOME'
-        'mcp-config:Apply MCP enabled states from encrypted token storage'
-        'mcp-tokens:Interactive token management'
+        'mcp-config:Apply MCP enabled states from encrypted stores'
+        'secrets:Manage config secrets and materialize runtime files'
         'sync:Start ainstruct file watcher + REST sync'
         'resync:Delete all remote documents and re-push local files'
         'zellij-attach:Attach to existing zellij session'
-        'print-env:Print export statements for tokens and custom envs'
-        'custom-envs:Manage user-defined custom environment variables'
         'help:Show help message'
         'completions:Generate shell completion scripts'
     )
@@ -100,13 +102,16 @@ _kilo_entrypoint() {
         'rm:Remove a specific sync file'
     )
 
-    local -a custom_envs_subcommands
-    custom_envs_subcommands=(
-        'list:List all custom envs'
-        'get:Print raw value of a custom env'
-        'add:Add a new custom env'
-        'edit:Edit an existing custom env'
-        'remove:Remove a custom env'
+    local -a secrets_subcommands
+    secrets_subcommands=(
+        'list:List secrets'
+        'set:Prompt for a value and save a secret'
+        'unset:Remove a secret'
+        'setup:Guided MCP setup'
+        'migrate:Import legacy stores and rewrite config'
+        'materialize:Write runtime secret files'
+        'run:Run a command with selected secrets'
+        'path:Print the materialized file path'
     )
 
     _arguments -C \
@@ -124,15 +129,18 @@ _kilo_entrypoint() {
                         _describe 'subcommand' sync_subcommands
                     fi
                     ;;
-                custom-envs)
+                secrets)
                     if (( ${#words[@]} == 2 )); then
-                        _describe 'subcommand' custom_envs_subcommands
+                        _describe 'subcommand' secrets_subcommands
                     elif (( ${#words[@]} == 3 )); then
                         case ${words[2]} in
-                            get|edit|remove)
-                                local -a custom_env_keys
-                                custom_env_keys=(${(f)"$(kilo-entrypoint custom-envs --complete 2>/dev/null)"})
-                                _describe 'key' custom_env_keys
+                            setup)
+                                _values 'setup target' mcp
+                                ;;
+                            unset|path)
+                                local -a secret_names
+                                secret_names=(${(f)"$(kilo-entrypoint secrets --complete 2>/dev/null)"})
+                                _describe 'secret' secret_names
                                 ;;
                         esac
                     fi
@@ -156,12 +164,10 @@ complete -c kilo-entrypoint -n '__fish_use_subcommand' -a update-config -d 'Down
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a backup -d 'Create tar.gz of KILO_HOME'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a restore -d 'Extract tar.gz into KILO_HOME'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a mcp-config -d 'Apply MCP enabled states'
-complete -c kilo-entrypoint -n '__fish_use_subcommand' -a mcp-tokens -d 'Interactive token management'
+complete -c kilo-entrypoint -n '__fish_use_subcommand' -a secrets -d 'Manage config secrets'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a sync -d 'Start ainstruct file watcher + REST sync'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a resync -d 'Delete and re-push all remote documents'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a zellij-attach -d 'Attach to existing zellij session'
-complete -c kilo-entrypoint -n '__fish_use_subcommand' -a print-env -d 'Print export statements for tokens'
-complete -c kilo-entrypoint -n '__fish_use_subcommand' -a custom-envs -d 'Manage custom environment variables'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a completions -d 'Generate completions'
 
@@ -169,15 +175,21 @@ complete -c kilo-entrypoint -n '__fish_use_subcommand' -a completions -d 'Genera
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a ls -d 'List all ainstruct sync files'
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a rm -d 'Remove a specific sync file'
 
-# Custom-envs sub-subcommands
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs' -a list -d 'List all custom envs'
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs' -a get -d 'Print raw value of a custom env'
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs' -a add -d 'Add a new custom env'
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs' -a edit -d 'Edit an existing custom env'
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs' -a remove -d 'Remove a custom env'
+# Secrets sub-subcommands
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a list -d 'List secrets'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a set -d 'Save a secret'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a unset -d 'Remove a secret'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a setup -d 'Guided MCP setup'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a migrate -d 'Import legacy stores'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a materialize -d 'Write runtime secret files'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a run -d 'Run a command with selected secrets'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a path -d 'Print the materialized file path'
 
-# Custom-envs key (dynamic completions for subcommands that take a key)
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from custom-envs; and __fish_seen_subcommand_from get edit remove' -a '(kilo-entrypoint custom-envs --complete 2>/dev/null)'
+# Secrets setup target
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets; and __fish_seen_subcommand_from setup' -a mcp -d 'Context7 and Gitea setup'
+
+# Secret names for subcommands that take an existing name
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets; and __fish_seen_subcommand_from unset path' -a '(kilo-entrypoint secrets --complete 2>/dev/null)'
 
 # Completions subcommand
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
