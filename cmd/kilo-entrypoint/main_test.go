@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+// TestMain points the host secrets key at a path that never exists so package
+// tests are hermetic even when /etc/kilo/secrets.key is mounted.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "kilo-entrypoint-test-")
+	if err != nil {
+		os.Exit(1)
+	}
+	hostSecretsKeyPath = filepath.Join(dir, "secrets.key")
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 // --- Unit tests for subcommands map ---
 
 // TestSubcommandsContainsAllInternal verifies that all documented
