@@ -72,6 +72,12 @@ func buildContainerArgs(cfg config, volume, workspace, containerName, containerS
 		}
 	}
 
+	// Host-generated key for at-rest encryption of the container stores.
+	// The entrypoint falls back to the legacy user-ID key when absent.
+	if hostSecretsKeyFile != "" {
+		args = append(args, "-v", hostSecretsKeyFile+":"+containerSecretsKeyPath+":ro")
+	}
+
 	if !cfg.once && volume != "" {
 		args = append(args, "-v", volume+":/home")
 	}

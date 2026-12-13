@@ -68,7 +68,7 @@ linters:
         linters:
           - gocyclo
       - path: cmd/kilo-entrypoint/(config|hash|init|login|sync_content|updatecfg|userinit)\.go
-        text: 'G30(1|2|4|6):'
+        text: 'G30(1|2|3|4|6):'
         linters:
           - gosec
       - path: cmd/kilo-entrypoint/backup\.go
@@ -87,8 +87,16 @@ linters:
         text: 'G(204|304|702):'
         linters:
           - gosec
+      - path: pkg/constants/home\.go
+        text: 'G101:'
+        linters:
+          - gosec
       - path: pkg/utils/log\.go
         text: 'G304:'
+        linters:
+          - gosec
+      - path: cmd/kilo-docker/secrets_key\.go
+        text: 'G(101|304):'
         linters:
           - gosec
       - path: cmd/kilo-docker/handlers\.go
@@ -99,15 +107,15 @@ linters:
         text: 'G(301|304|703):'
         linters:
           - gosec
-      - path: cmd/kilo-entrypoint/(init|login|main|userinit|zellijattach|migration|mcptokens|osuser)\.go
+      - path: cmd/kilo-entrypoint/(init|login|main|userinit|zellijattach|migration|mcptokens|osuser|secrets_cli)\.go
         text: 'G(107|204|704|703|122|115|702):'
         linters:
           - gosec
-      - path: cmd/kilo-entrypoint/(config|tokens)\.go
+      - path: cmd/kilo-entrypoint/(config|tokens|secrets_migrate|secrets_key)\.go
         text: 'G101:'
         linters:
           - gosec
-      - path: cmd/kilo-entrypoint/(config|tokens|sync_content|zellijattach|customenv|migration|mcptokens)\.go
+      - path: cmd/kilo-entrypoint/(config|tokens|sync_content|zellijattach|customenv|migration|mcptokens|secrets|secrets_migrate|secrets_key)\.go
         text: 'G304:'
         linters:
           - gosec
