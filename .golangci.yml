@@ -115,7 +115,7 @@ linters:
         text: 'G101:'
         linters:
           - gosec
-      - path: cmd/kilo-entrypoint/(config|tokens|sync_content|zellijattach|customenv|migration|mcptokens|secrets|secrets_migrate|secrets_key)\.go
+      - path: cmd/kilo-entrypoint/(config|tokens|sync_content|zellijattach|customenv|migration|mcptokens|secrets|secrets_cli|secrets_migrate|secrets_key)\.go
         text: 'G304:'
         linters:
           - gosec
