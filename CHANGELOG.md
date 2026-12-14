@@ -1,3 +1,18 @@
+## [3.100.0](https://github.com/mbabic84/kilo-docker/compare/v3.99.2...v3.100.0) (2026-12-14)
+
+### Features
+
+* **entrypoint:** encrypt stores with the host key ([3b8919c](https://github.com/mbabic84/kilo-docker/commit/3b8919c3e76273f6e058f8e2e7b5c488aa4b5964))
+* **entrypoint:** materialize config secrets as files ([5f9d60b](https://github.com/mbabic84/kilo-docker/commit/5f9d60b146f515ff5152fd02fff167a9b6e34898))
+* **entrypoint:** replace token CLIs with secrets command ([e30efc3](https://github.com/mbabic84/kilo-docker/commit/e30efc3cc11a9482138a374a3b4811e62a9e4aab))
+* **kilo-docker:** mount host-generated secrets key ([d9ace51](https://github.com/mbabic84/kilo-docker/commit/d9ace516ad35e134cca4409114c6af61c29e4fde))
+* **wrapper:** materialize secrets instead of exporting env ([35e5a79](https://github.com/mbabic84/kilo-docker/commit/35e5a7931da841af299016934811b08075b93a24))
+
+### Bug Fixes
+
+* **lint:** exempt secrets_cli from gosec G304 ([efaa79a](https://github.com/mbabic84/kilo-docker/commit/efaa79aa3d51df68c7b88ea0ae89ba00205d3770))
+* **secrets:** no-op migrate before container init ([2ba0ce7](https://github.com/mbabic84/kilo-docker/commit/2ba0ce7cdaf4bc315d11b3cdf58429861ee99856))
+
 ## [3.99.2](https://github.com/mbabic84/kilo-docker/compare/v3.99.1...v3.99.2) (2026-12-12)
 
 ### Bug Fixes
