@@ -52,7 +52,7 @@ func runSecretsCommand(args []string) error {
 		}
 		return runSecretsSetupMCP()
 	case "migrate":
-		return runSecretsMigrate()
+		return runSecretsMigrate(secretsUserConfig)
 	case "materialize":
 		return runSecretsMaterialize()
 	case "run":
@@ -64,12 +64,15 @@ func runSecretsCommand(args []string) error {
 	}
 }
 
+// errNoUserConfig indicates the container has not been initialized yet.
+var errNoUserConfig = errors.New("no user config found")
+
 // secretsUserConfig returns the home directory and user ID, or an error when
 // the container has not been initialized yet.
 func secretsUserConfig() (string, string, error) {
 	homeDir, _, _, userID := loadUserConfig()
 	if homeDir == "" || userID == "" {
-		return "", "", fmt.Errorf("no user config found")
+		return "", "", errNoUserConfig
 	}
 	return homeDir, userID, nil
 }
@@ -356,8 +359,15 @@ func runSecretsSetupMCP() error {
 }
 
 // runSecretsMigrate imports old stores and rewrites config references.
-func runSecretsMigrate() error {
-	homeDir, userID, err := secretsUserConfig()
+func runSecretsMigrate(userConfig func() (string, string, error)) error {
+	homeDir, userID, err := userConfig()
+	if errors.Is(err, errNoUserConfig) {
+		// An uninitialized container has no stores or config to migrate. The
+		// wrapper runs this before every Kilo start, including direct
+		// `docker run <image> kilo ...` calls that bypass init.
+		utils.Log("[secrets] No user config found; nothing to migrate\n")
+		return nil
+	}
 	if err != nil {
 		return err
 	}

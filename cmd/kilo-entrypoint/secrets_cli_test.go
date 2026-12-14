@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,5 +157,24 @@ func TestSecretFileRefUsesRuntimeDir(t *testing.T) {
 	useSecretsRuntimeDir(t, filepath.Join(string(filepath.Separator), "run", "kilo", "secrets"))
 	if got, want := secretFileRef("context7-token"), "{file:/run/kilo/secrets/context7-token}"; got != want {
 		t.Errorf("secretFileRef() = %q, want %q", got, want)
+	}
+}
+
+func TestRunSecretsMigrateSkipsUninitializedContainer(t *testing.T) {
+	err := runSecretsMigrate(func() (string, string, error) {
+		return "", "", errNoUserConfig
+	})
+	if err != nil {
+		t.Fatalf("runSecretsMigrate() error = %v, want nil", err)
+	}
+}
+
+func TestRunSecretsMigratePropagatesConfigError(t *testing.T) {
+	want := errors.New("boom")
+	err := runSecretsMigrate(func() (string, string, error) {
+		return "", "", want
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("runSecretsMigrate() error = %v, want %v", err, want)
 	}
 }
