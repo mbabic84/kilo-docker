@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+// TestMain points the host secrets key at a path that never exists so package
+// tests are hermetic even when /etc/kilo/secrets.key is mounted.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "kilo-entrypoint-test-")
+	if err != nil {
+		os.Exit(1)
+	}
+	hostSecretsKeyPath = filepath.Join(dir, "secrets.key")
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 // --- Unit tests for subcommands map ---
 
 // TestSubcommandsContainsAllInternal verifies that all documented
@@ -20,12 +33,10 @@ func TestSubcommandsContainsAllInternal(t *testing.T) {
 		"backup",
 		"restore",
 		"mcp-config",
-		"mcp-tokens",
+		"secrets",
 		"sync",
 		"resync",
 		"zellij-attach",
-		"print-env",
-		"custom-envs",
 		"completions",
 		"help",
 	}
@@ -88,12 +99,10 @@ func TestResolveCommandInternalSubcommands(t *testing.T) {
 		"backup",
 		"restore",
 		"mcp-config",
-		"mcp-tokens",
+		"secrets",
 		"sync",
 		"resync",
 		"zellij-attach",
-		"print-env",
-		"custom-envs",
 		"completions",
 		"help",
 	}
@@ -267,8 +276,9 @@ func TestCommandWithSubcommand(t *testing.T) {
 		{"backup", nil, "backup"},
 		{"sync", []string{"ls"}, "sync ls"},
 		{"sync", []string{"rm"}, "sync rm"},
-		{"custom-envs", []string{"add"}, "custom-envs add"},
-		{"custom-envs", []string{"unknown"}, "custom-envs"},
+		{"secrets", []string{"setup"}, "secrets setup"},
+		{"secrets", []string{"set"}, "secrets"},
+		{"secrets", []string{"unknown"}, "secrets"},
 	}
 	for _, tc := range cases {
 		got := commandWithSubcommand(tc.cmd, tc.args)

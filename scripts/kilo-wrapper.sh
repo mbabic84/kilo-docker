@@ -1,9 +1,10 @@
 #!/bin/bash
-# Wrapper script that loads tokens from encrypted storage before exec-ing real kilo
-# This ensures tokens are available automatically without user configuration
+# Wrapper script that prepares secret files and MCP state before exec-ing the
+# real kilo binary.
 #
-# Security: Environment variables are set ONLY immediately before Kilo starts,
-# minimizing token exposure in the shell environment.
+# Secrets are stored encrypted in the volume and materialized to
+# /run/kilo/secrets for kilo.jsonc {file:...} references. They are never
+# exported into the Kilo process environment.
 
 # Tiny local log so warnings below remain functional even if the
 # shared lib fails to source (e.g. missing install path). The shared
@@ -28,52 +29,29 @@ else
     log "Cannot locate wrapper-lib.sh; tmpdir policy disabled"
 fi
 
-# Check if we need to skip token loading (e.g., if called from kilo-entrypoint)
+# Allow the test harness to substitute a fake binary.
+KILO_REAL_BIN="${KILO_REAL_BIN:-/usr/local/bin/kilo-real}"
+
+# Check if we need to skip secret preparation (e.g., if called from
+# kilo-entrypoint for an emergency/internal command).
 if [ "$1" = "--no-token-load" ]; then
     shift
     setup_kilo_tmpdir
-    exec /usr/local/bin/kilo-real "$@"
+    exec "$KILO_REAL_BIN" "$@"
 fi
 
-# Step 1: Apply MCP enabled states by reading from encrypted storage
-# This updates opencode.json before Kilo starts
-# NOTE: See docs/MCP_ENABLED_KNOWN_ISSUE.md for details about container-specific issue
-log "Applying MCP enabled states..."
 if command -v kilo-entrypoint &>/dev/null; then
-    kilo-entrypoint mcp-config || true
-fi
-
-# Step 2: Load tokens from encrypted storage
-# These are NOT exported yet - they'll only be set for the Kilo process
-log "Loading tokens..."
-env_output=""
-if command -v kilo-entrypoint &>/dev/null; then
-    env_output=$(kilo-entrypoint print-env 2>/dev/null || echo "")
-    if [ -n "$env_output" ]; then
-        log "Tokens loaded, will set environment before starting Kilo"
-    else
-        log "No tokens found in storage"
+    # Import legacy stores, rewrite old {env:...} references, materialize the
+    # runtime secret files, and refresh MCP enabled states. Idempotent.
+    log "Migrating and materializing secrets..."
+    if ! kilo-entrypoint secrets migrate; then
+        log "Secret migration failed; refusing to start Kilo"
+        exit 1
     fi
+else
+    log "kilo-entrypoint not found; skipping secret preparation"
 fi
 
-# Step 3: Start Kilo with tokens set in environment
-# This is the ONLY place where KD_MCP_* env vars are exported
-# Using bash -c ensures tokens are only available to Kilo, not the wrapper shell
 log "Starting kilo..."
-if [ -n "$env_output" ]; then
-    # Export tokens, re-apply the kilo-docker tmp-dir policy last (so
-    # user-supplied TMPDIR/TMP/TEMP cannot override the canonical
-    # workspace-local tmpdir), then exec Kilo. The lib file shipped
-    # at /usr/local/share/kilo/wrapper-lib.sh is reachable from the
-    # bash -c child without inline copying.
-    exec bash -c '
-        eval "$1"
-        shift
-        . /usr/local/share/kilo/wrapper-lib.sh
-        setup_kilo_tmpdir
-        exec "$@"
-    ' _ "$env_output" /usr/local/bin/kilo-real "$@"
-else
-    setup_kilo_tmpdir
-    exec /usr/local/bin/kilo-real "$@"
-fi
+setup_kilo_tmpdir
+exec "$KILO_REAL_BIN" "$@"

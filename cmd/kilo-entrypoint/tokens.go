@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/mbabic84/kilo-docker/pkg/utils"
 )
 
 // TokenStore is the in-memory representation of the encrypted token file.
@@ -13,15 +15,11 @@ import (
 type TokenStore map[string]string
 
 const (
-	tokenKeyContext7      = "KD_MCP_CONTEXT7_TOKEN"
-	tokenKeyAinstruct     = "KD_MCP_AINSTRUCT_TOKEN"
-	tokenKeySync          = "KD_AINSTRUCT_SYNC_TOKEN"
-	tokenKeySyncRefresh   = "KD_AINSTRUCT_SYNC_REFRESH_TOKEN"
-	tokenKeySyncExpiry    = "KD_AINSTRUCT_SYNC_TOKEN_EXPIRY"
-	tokenKeyPATExtiry     = "KD_AINSTRUCT_PAT_EXPIRY"
-	tokenKeyGiteaToken    = "KD_MCP_GITEA_TOKEN"
-	tokenKeyGiteaHost     = "KD_GITEA_HOST"
-	tokenKeyGiteaInsecure = "KD_GITEA_INSECURE"
+	tokenKeyAinstruct   = "KD_MCP_AINSTRUCT_TOKEN"
+	tokenKeySync        = "KD_AINSTRUCT_SYNC_TOKEN"
+	tokenKeySyncRefresh = "KD_AINSTRUCT_SYNC_REFRESH_TOKEN"
+	tokenKeySyncExpiry  = "KD_AINSTRUCT_SYNC_TOKEN_EXPIRY"
+	tokenKeyPATExtiry   = "KD_AINSTRUCT_PAT_EXPIRY"
 )
 
 // Get returns the value for key, or "" when unset.
@@ -68,11 +66,17 @@ func loadTokenStore(home, userID string) (TokenStore, error) {
 	if err != nil {
 		return TokenStore{}, err
 	}
-	decrypted, err := decryptAES(encData, userID)
+	decrypted, needsReencrypt, err := decryptStoreData(encData, userID)
 	if err != nil {
 		return TokenStore{}, err
 	}
-	return parseTokenEnv(decrypted), nil
+	store := parseTokenEnv(decrypted)
+	if needsReencrypt {
+		if err := saveTokenStore(home, userID, store); err != nil {
+			utils.LogWarn("[tokens] Failed to re-encrypt token store with host key: %v\n", err)
+		}
+	}
+	return store, nil
 }
 
 // encode serializes the store as KEY=VALUE lines in sorted key order for
@@ -94,45 +98,19 @@ func (s TokenStore) encode() []byte {
 	return []byte(b.String())
 }
 
-// saveTokenStore encrypts the store with userID as the key and writes it to
-// <home>/.local/share/kilo-docker/.tokens.env.enc.
+// saveTokenStore encrypts the store with the preferred store key and writes it
+// to <home>/.local/share/kilo-docker/.tokens.env.enc.
 func saveTokenStore(home, userID string, store TokenStore) error {
-	encData, err := encryptAES(store.encode(), userID)
+	encData, err := encryptStoreData(store.encode(), userID)
 	if err != nil {
 		return err
 	}
-	tokenPath := tokenFilePath(home)
-	// Write atomically (temp + rename) so a concurrent reader never sees a
-	// truncated/empty token file and a crash mid-write cannot corrupt it.
-	tmp, err := os.CreateTemp(filepath.Dir(tokenPath), ".tokens.env.enc.*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(encData); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, tokenPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return utils.WriteFileAtomic(tokenFilePath(home), encData, 0o600)
 }
 
 // saveSyncTokensToEncrypted loads the existing store, updates only the SYNC
-// token fields, and re-encrypts. Every other key (MCP tokens, Gitea settings,
-// and unknown future keys) is preserved by the read-modify-write cycle.
+// token fields, and re-encrypts. Every other key (Ainstruct PAT and unknown
+// future keys) is preserved by the read-modify-write cycle.
 func saveSyncTokensToEncrypted(home, userID, syncToken, syncRefreshToken, syncTokenExpiry string) error {
 	store, err := loadTokenStore(home, userID)
 	if err != nil {

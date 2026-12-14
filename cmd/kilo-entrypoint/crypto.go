@@ -63,7 +63,8 @@ func decryptAES(ciphertext []byte, password string) ([]byte, error) {
 	}
 
 	iv := data[:aes.BlockSize]
-	encrypted := data[aes.BlockSize:]
+	encrypted := make([]byte, len(data)-aes.BlockSize)
+	copy(encrypted, data[aes.BlockSize:])
 
 	if len(encrypted)%aes.BlockSize != 0 {
 		return nil, fmt.Errorf("ciphertext is not a multiple of block size")

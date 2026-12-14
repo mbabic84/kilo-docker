@@ -186,6 +186,10 @@ func runUserInit() error {
 
 	migrateContainerPaths(homeDir)
 
+	// Create the tmpfs directory Kilo reads materialized secret files from.
+	// /run is root-owned, so only root-side init can create it.
+	createSecretsRuntimeDir(puid, pgid)
+
 	// Update .bashrc managed section based on KD_SERVICES (nvm, uv)
 	updateBashrcManaged(homeDir)
 
@@ -285,11 +289,22 @@ func runUserInit() error {
 	savedHome := os.Getenv("HOME")
 	_ = os.Setenv("HOME", homeDir)
 
-	// Save all tokens (ainstruct PAT from login + context7 + sync tokens)
-	utils.Log("[userinit] Saving MCP tokens\n")
+	// Save auth tokens (Ainstruct PAT from login + sync tokens)
+	utils.Log("[userinit] Saving auth tokens\n")
 	if err := initTokens(homeDir, userID, loginRes); err != nil {
 		utils.LogWarn("[userinit] token init failed: %v\n", err)
 	}
+
+	// Import legacy secrets, rewrite config references, and materialize the
+	// runtime files. The wrapper repeats these steps before each Kilo start.
+	utils.Log("[userinit] Migrating and materializing secrets\n")
+	if result, err := migrateSecrets(homeDir, userID); err != nil {
+		utils.LogWarn("[userinit] secrets migration failed: %v\n", err)
+	} else {
+		utils.Log("[userinit] secrets migration: %d imported, %d conflict(s), config changed=%v\n",
+			result.Imported, len(result.Conflicts), result.ConfigChanged)
+	}
+	chownSecretsRuntimeDirTo(puid, pgid)
 
 	// Chown SSH agent socket to the new user is intentionally not performed:
 	// kilo-docker no longer forwards a host SSH agent. Any SSH_AUTH_SOCK set
@@ -395,11 +410,31 @@ func copyFileIfMissing(src, dst string) {
 	utils.Log("[userinit] Copied %s\n", filepath.Base(src))
 }
 
-// initTokens merges the MCP token from login with any existing encrypted
-// tokens on the volume and re-saves them. Also stores sync JWT tokens for
-// the file sync subsystem.
+// createSecretsRuntimeDir creates the tmpfs directory that holds materialized
+// secret files and hands it to the container user.
+func createSecretsRuntimeDir(uid, gid int) {
+	parent := filepath.Dir(secretsRuntimeDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		utils.LogWarn("[userinit] failed to create %s: %v\n", parent, err)
+		return
+	}
+	if err := os.MkdirAll(secretsRuntimeDir, 0o700); err != nil {
+		utils.LogWarn("[userinit] failed to create %s: %v\n", secretsRuntimeDir, err)
+		return
+	}
+	if err := os.Chmod(secretsRuntimeDir, 0o700); err != nil {
+		utils.LogWarn("[userinit] failed to chmod %s: %v\n", secretsRuntimeDir, err)
+	}
+	if err := os.Chown(secretsRuntimeDir, uid, gid); err != nil {
+		utils.LogWarn("[userinit] failed to chown %s: %v\n", secretsRuntimeDir, err)
+	}
+}
+
+// initTokens merges the Ainstruct PAT from login with any existing auth tokens
+// on the volume and re-saves them. Also stores sync JWT tokens for the file
+// sync subsystem.
 func initTokens(homeDir, userID string, loginRes loginResult) error {
-	var context7Token, ainstructToken string
+	var ainstructToken string
 	var syncToken, syncRefreshToken, syncTokenExpiry string
 	var ainstructPATExpiry string
 
@@ -421,21 +456,22 @@ func initTokens(homeDir, userID string, loginRes loginResult) error {
 
 	store, loadErr := loadTokenStore(homeDir, userID)
 	if loadErr != nil {
+		if !os.IsNotExist(loadErr) {
+			return fmt.Errorf("cannot read token store: %w", loadErr)
+		}
 		store = TokenStore{}
 	} else {
 		ainstructToken = coalesce(ainstructToken, store.Get(tokenKeyAinstruct))
-		context7Token = coalesce(context7Token, store.Get(tokenKeyContext7))
 		syncToken = coalesce(syncToken, store.Get(tokenKeySync))
 		syncRefreshToken = coalesce(syncRefreshToken, store.Get(tokenKeySyncRefresh))
 		syncTokenExpiry = coalesce(syncTokenExpiry, store.Get(tokenKeySyncExpiry))
 		ainstructPATExpiry = coalesce(ainstructPATExpiry, store.Get(tokenKeyPATExtiry))
 	}
 
-	if context7Token == "" && ainstructToken == "" && syncToken == "" {
+	if ainstructToken == "" && syncToken == "" {
 		return nil
 	}
 
-	store.Set(tokenKeyContext7, context7Token)
 	store.Set(tokenKeyAinstruct, ainstructToken)
 	store.Set(tokenKeySync, syncToken)
 	store.Set(tokenKeySyncRefresh, syncRefreshToken)

@@ -6,8 +6,8 @@ Docker environment for [Kilo CLI](https://kilo.ai/docs/code-with-ai/platforms/cl
 
 - **Non-root user** - Runs as a derived in-container user (`kd-<hash>`) with dynamic `PUID`/`PGID` mapping to match the host user. Identity context is exposed via env vars (`KD_HOST_USER`, `KD_CONTAINER_USER`, `KD_WORKSPACE`, etc.); see `~/.config/kilo/rules/kilo-docker.md` (if installed) for the full mapping.
 - **Persistent database** - SQLite database and auth state survive container restarts via named volume
-- **Token persistence** - MCP server tokens are prompted once and saved in encrypted volume storage
-- **Custom environment variables** - Store your own API keys and config values in encrypted storage, available in all sessions
+- **Token persistence** - MCP credentials and config secrets are stored encrypted in the volume; the encryption key is generated on the host and never stored in the volume
+- **Secret isolation** - Secrets are materialized as files for `kilo.jsonc` instead of being exported into the Kilo process environment
 - **One-time sessions** - `--once` flag for ephemeral runs without persistence
 - **Browser automation** - `--playwright` flag starts a Playwright MCP sidecar for screenshots, navigation, and web interaction
 - **Built-in services** - Extensible service system with `--docker`, `--go`, `--nvm`, and more (see [Services](#services))
@@ -450,59 +450,86 @@ When attaching to a session, `kilo-docker` detects the container state: if runni
 | `playwright` | Browser automation (screenshots, navigation) | None (local sidecar) |
 | `gitnexus` | Codebase knowledge graph indexing and MCP-based code intelligence | None (local) |
 | `github` | GitHub repository, issue, and PR management | None (uses gh auth) |
-| `gitea` | Gitea repository, issue, and PR management | Personal access token via `mcp-tokens` |
+| `gitea` | Gitea repository, issue, and PR management | Personal access token via `secrets setup mcp` |
 
-`context7` requires an API key passed via the `CONTEXT7_API_KEY` header. Use `kilo-entrypoint mcp-tokens` to manage MCP tokens interactively. Use `kilo-entrypoint custom-envs` to manage your own environment variables (see [Custom Environment Variables](#custom-environment-variables)).
+`context7` requires an API key passed via the `CONTEXT7_API_KEY` header. Use `kilo-entrypoint secrets setup mcp` to configure Context7 and Gitea credentials. Secrets are stored encrypted and materialized to `/run/kilo/secrets/` for `kilo.jsonc`; they are **not** exported into the Kilo process environment (see [Secrets](#secrets)).
 
 `playwright` is only available when using the `--playwright` flag. It runs as a separate container on a shared Docker network with no authentication required.
 
 `github` is only available when using the `--gh` flag. It runs as a local MCP server inside the Kilo container, reusing your existing `gh auth` session — no separate PAT or token needed.
 
-`gitea` is only available when using the `--gitea` flag. The flag installs both the `tea` CLI and the local `gitea-mcp` server. Run `kilo-entrypoint mcp-tokens` to configure:
+`gitea` is only available when using the `--gitea` flag. The flag installs both the `tea` CLI and the local `gitea-mcp` server. Run `kilo-entrypoint secrets setup mcp` to configure:
 
 - **Host** — defaults to `https://gitea.com`; any `http`/`https` Gitea instance is accepted.
 - **Access token** — a Gitea personal access token.
-- **TLS verification** — disable only for self-signed certificates. This applies to the MCP server; `tea` still needs a one-time `tea login add --insecure` for the same instance.
+- **TLS verification** — disable only for self-signed certificates. This applies to the MCP server; `tea` still needs a one-time login for the same instance.
 
-The values are stored encrypted as `KD_MCP_GITEA_TOKEN`, `KD_GITEA_HOST`, and `KD_GITEA_INSECURE`. The MCP entry is enabled only when `--gitea` is active **and** a token is stored; after changing tokens, the new enabled state takes effect on the next session start.
+The values are stored encrypted as `gitea-token`, `gitea-host`, and `gitea-insecure` and materialized to `/run/kilo/secrets/`. The MCP entry is enabled only when `--gitea` is active **and** a token is stored; after changing tokens, the new enabled state takes effect on the next session start.
 
-`GITEA_SERVER_URL` and `GITEA_SERVER_TOKEN` are exported for `tea`, but tea only uses them as defaults for `tea login add` — it does not authenticate regular commands from the environment. Create its login once after configuring the token:
+`tea` uses its own credential store. Create its login once after configuring the token, without putting the token in your shell history or environment:
 
 ```bash
-tea login add --name kilo
+kilo-entrypoint secrets run \
+  --env GITEA_SERVER_URL=gitea-host \
+  --env GITEA_SERVER_TOKEN=gitea-token \
+  -- tea login add --name kilo
 tea login default kilo
 ```
 
-`tea login add` picks up the exported URL and token automatically; add `--insecure` for a self-signed instance. tea stores its own copy of the token under `~/.config/tea` (mode `0600`).
+Add `--insecure` to `tea login add` for a self-signed instance. tea stores its own copy of the token under `~/.config/tea` (mode `0600`).
 
-## Custom Environment Variables
+## Secrets
 
-Store your own API keys, config values, or any environment variables in AES-256 encrypted storage. Values are loaded automatically into every Kilo session alongside the built-in MCP tokens.
+Store API keys and other config-only secrets in AES-256 encrypted storage. Kilo reads them through `{file:...}` references in the global `~/.config/kilo/kilo.jsonc`; the wrapper materializes the values into `/run/kilo/secrets/` before Kilo starts. Secret values are never exported into the Kilo process environment, so child processes cannot inherit them accidentally.
+
+The encryption key is generated once on the host at `~/.config/kilo-docker/secrets.key` (mode `0600`) and bind-mounted read-only into the container at `/etc/kilo/secrets.key`. The key lives outside the Docker volume, so a stolen volume or volume backup contains only ciphertext. It is tied to the host user and requires no prompt. The host key encrypts both the secrets store and the auth/token store; existing user-ID-encrypted stores are re-encrypted on first read. Losing the key makes both stores unrecoverable, and moving the volume to another host requires copying the key. Existing containers without the mount fall back to the legacy user-ID-derived key; `kilo-docker sessions recreate` picks up the mount.
 
 ```bash
-# List all custom envs (values are masked)
-kilo-entrypoint custom-envs list
+# List secrets (names and masked values)
+kilo-entrypoint secrets list
 
-# Add a new variable
-kilo-entrypoint custom-envs add MY_API_KEY "sk-abc123"
+# Prompt for a new or updated value (hidden input)
+kilo-entrypoint secrets set OPENROUTER_API_KEY
 
-# Edit an existing variable
-kilo-entrypoint custom-envs edit MY_API_KEY "sk-new-value"
+# Remove a secret
+kilo-entrypoint secrets unset OPENROUTER_API_KEY
 
-# Get raw value (for scripting)
-kilo-entrypoint custom-envs get MY_API_KEY
+# Guided Context7 and Gitea setup
+kilo-entrypoint secrets setup mcp
 
-# Remove a variable
-kilo-entrypoint custom-envs remove MY_API_KEY
+# Print the materialized file path (not the value)
+kilo-entrypoint secrets path OPENROUTER_API_KEY
 ```
 
-Custom envs use the same encryption as MCP tokens (`AES-256-CBC`, keyed by your user ID) and are stored at `.local/share/kilo/.custom-envs.env.enc`.
+Reference a secret from the **global** `~/.config/kilo/kilo.jsonc`:
 
-To use custom envs from a subshell or script inside a Kilo session:
+```jsonc
+{
+  "mcp": {
+    "example": {
+      "type": "local",
+      "command": ["example-mcp"],
+      "environment": {
+        "EXAMPLE_API_KEY": "{file:/run/kilo/secrets/OPENROUTER_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Project-level config cannot resolve `{file:...}` outside the project root, so keep secret references in the global config. After changing a secret, restart Kilo (or trigger a config reload) so the new file contents are read.
+
+The wrapper runs `secrets migrate` before each Kilo start. Migration imports values from the legacy `.tokens.env.enc` and `.custom-envs.env.enc` stores, rewrites old `{env:...}` references, materializes the runtime files, refreshes MCP enabled states, and leaves the old files in place for rollback. Re-running it is safe.
+
+Secret values are plaintext at runtime in `/run/kilo/secrets/` and are readable by the Kilo user. This removes accidental environment inheritance; it is not a hard boundary against an agent deliberately reading files. The template config denies `read`/`grep`/`edit`/`external_directory` access to `/run/kilo/secrets/**` and `/etc/kilo/secrets.key`, denies `external_directory` access to `/proc/**`, and denies the `env`/`printenv` and `kilo-entrypoint secrets` shell commands, but a determined same-UID process can still access the files.
+
+For one-off tool logins that need environment variables, use `secrets run`:
 
 ```bash
-eval $(kilo-entrypoint print-env 2>/dev/null)
-echo $MY_API_KEY
+kilo-entrypoint secrets run \
+  --env GITEA_SERVER_URL=gitea-host \
+  --env GITEA_SERVER_TOKEN=gitea-token \
+  -- tea login add --name kilo
 ```
 
 ## Usage on Remote Hosts
@@ -512,7 +539,7 @@ echo $MY_API_KEY
 ssh remote-host 'curl -fsSL -o ~/.local/bin/kilo-docker https://github.com/mbabic84/kilo-docker/releases/latest/download/kilo-docker-linux-amd64 && chmod +x ~/.local/bin/kilo-docker && ~/.local/bin/kilo-docker'
 ```
 
-> Use `kilo-entrypoint mcp-tokens` to manage MCP server tokens and `kilo-entrypoint custom-envs` for custom environment variables.
+> Use `kilo-entrypoint secrets setup mcp` to manage MCP credentials and `kilo-entrypoint secrets set <name>` for other config secrets.
 
 ### SSH Alias for Convenience
 

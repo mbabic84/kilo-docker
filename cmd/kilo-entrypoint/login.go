@@ -467,9 +467,8 @@ func authenticateAinstruct(apiBaseURL, username, password string) (loginResult, 
 	return result, nil
 }
 
-// storedTokenSet is the decrypted token material read from the volume.
+// storedTokenSet is the decrypted auth token material read from the volume.
 type storedTokenSet struct {
-	context7     string
 	ainstruct    string
 	accessToken  string
 	refreshToken string
@@ -493,7 +492,6 @@ func loadUsableSyncTokens(homeDir, userID, apiBaseURL string) (storedTokenSet, b
 		return set, false
 	}
 
-	set.context7 = store.Get(tokenKeyContext7)
 	set.ainstruct = store.Get(tokenKeyAinstruct)
 	set.accessToken = store.Get(tokenKeySync)
 	set.refreshToken = store.Get(tokenKeySyncRefresh)

@@ -20,8 +20,8 @@ func tokenTestHome(t *testing.T) string {
 
 func TestParseTokenEnvPreservesUnknownKeys(t *testing.T) {
 	data := []byte(strings.Join([]string{
-		"KD_MCP_CONTEXT7_TOKEN=ctx7",
-		"KD_MCP_GITEA_TOKEN=gitea-token",
+		"KD_MCP_AINSTRUCT_TOKEN=ainstruct",
+		"KD_AINSTRUCT_SYNC_TOKEN=sync-token",
 		"UNKNOWN_KEY=unknown-value",
 		"VALUE_WITH_EQUALS=a=b=c",
 		"EMPTY_VALUE=",
@@ -31,11 +31,11 @@ func TestParseTokenEnvPreservesUnknownKeys(t *testing.T) {
 
 	store := parseTokenEnv(data)
 
-	if got := store.Get(tokenKeyContext7); got != "ctx7" {
-		t.Errorf("context7 = %q, want %q", got, "ctx7")
+	if got := store.Get(tokenKeyAinstruct); got != "ainstruct" {
+		t.Errorf("ainstruct = %q, want %q", got, "ainstruct")
 	}
-	if got := store.Get(tokenKeyGiteaToken); got != "gitea-token" {
-		t.Errorf("gitea token = %q, want %q", got, "gitea-token")
+	if got := store.Get(tokenKeySync); got != "sync-token" {
+		t.Errorf("sync token = %q, want %q", got, "sync-token")
 	}
 	if got := store.Get("UNKNOWN_KEY"); got != "unknown-value" {
 		t.Errorf("unknown key = %q, want %q", got, "unknown-value")
@@ -56,15 +56,11 @@ func TestTokenStoreRoundTrip(t *testing.T) {
 	userID := "user-1"
 
 	store := TokenStore{}
-	store.Set(tokenKeyContext7, "ctx7-value")
 	store.Set(tokenKeyAinstruct, "ainstruct-value")
 	store.Set(tokenKeySync, "sync-access")
 	store.Set(tokenKeySyncRefresh, "sync-refresh")
 	store.Set(tokenKeySyncExpiry, "1234567890")
 	store.Set(tokenKeyPATExtiry, "9876543210")
-	store.Set(tokenKeyGiteaToken, "gitea-token")
-	store.Set(tokenKeyGiteaHost, "https://gitea.example.com")
-	store.Set(tokenKeyGiteaInsecure, "true")
 	store.Set("FUTURE_KEY", "future-value")
 
 	if err := saveTokenStore(home, userID, store); err != nil {
@@ -120,7 +116,7 @@ func TestTokenStorePreservesEmptyValues(t *testing.T) {
 	userID := "user-1"
 
 	store := TokenStore{}
-	store.Set(tokenKeyGiteaInsecure, "")
+	store.Set(tokenKeyAinstruct, "")
 	if err := saveTokenStore(home, userID, store); err != nil {
 		t.Fatalf("saveTokenStore() error = %v", err)
 	}
@@ -129,11 +125,11 @@ func TestTokenStorePreservesEmptyValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadTokenStore() error = %v", err)
 	}
-	if !loaded.Has(tokenKeyGiteaInsecure) {
-		t.Error("expected empty Gitea insecure key to survive round trip")
+	if !loaded.Has(tokenKeyAinstruct) {
+		t.Error("expected empty Ainstruct key to survive round trip")
 	}
-	if got := loaded.Get(tokenKeyGiteaInsecure); got != "" {
-		t.Errorf("Gitea insecure = %q, want empty", got)
+	if got := loaded.Get(tokenKeyAinstruct); got != "" {
+		t.Errorf("Ainstruct = %q, want empty", got)
 	}
 }
 
@@ -181,14 +177,11 @@ func TestSaveSyncTokensPreservesOtherKeys(t *testing.T) {
 	userID := "user-1"
 
 	initial := TokenStore{}
-	initial.Set(tokenKeyContext7, "ctx7")
 	initial.Set(tokenKeyAinstruct, "ainstruct")
 	initial.Set(tokenKeySync, "old-access")
 	initial.Set(tokenKeySyncRefresh, "old-refresh")
 	initial.Set(tokenKeySyncExpiry, "111")
 	initial.Set(tokenKeyPATExtiry, "222")
-	initial.Set(tokenKeyGiteaToken, "gitea")
-	initial.Set(tokenKeyGiteaHost, "https://gitea.example.com")
 	initial.Set("FUTURE_KEY", "future")
 	if err := saveTokenStore(home, userID, initial); err != nil {
 		t.Fatal(err)
@@ -212,12 +205,9 @@ func TestSaveSyncTokensPreservesOtherKeys(t *testing.T) {
 		t.Errorf("sync expiry = %q, want %q", got, "333")
 	}
 	for key, want := range map[string]string{
-		tokenKeyContext7:   "ctx7",
-		tokenKeyAinstruct:  "ainstruct",
-		tokenKeyPATExtiry:  "222",
-		tokenKeyGiteaToken: "gitea",
-		tokenKeyGiteaHost:  "https://gitea.example.com",
-		"FUTURE_KEY":       "future",
+		tokenKeyAinstruct: "ainstruct",
+		tokenKeyPATExtiry: "222",
+		"FUTURE_KEY":      "future",
 	} {
 		if got := store.Get(key); got != want {
 			t.Errorf("%s = %q, want %q (must be preserved)", key, got, want)
@@ -230,12 +220,10 @@ func TestClearSyncTokensPreservesOtherKeys(t *testing.T) {
 	userID := "user-1"
 
 	initial := TokenStore{}
-	initial.Set(tokenKeyContext7, "ctx7")
+	initial.Set(tokenKeyAinstruct, "ainstruct")
 	initial.Set(tokenKeySync, "access")
 	initial.Set(tokenKeySyncRefresh, "refresh")
 	initial.Set(tokenKeySyncExpiry, "111")
-	initial.Set(tokenKeyGiteaToken, "gitea")
-	initial.Set(tokenKeyGiteaInsecure, "true")
 	initial.Set("FUTURE_KEY", "future")
 	if err := saveTokenStore(home, userID, initial); err != nil {
 		t.Fatal(err)
@@ -255,10 +243,8 @@ func TestClearSyncTokensPreservesOtherKeys(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{
-		tokenKeyContext7:      "ctx7",
-		tokenKeyGiteaToken:    "gitea",
-		tokenKeyGiteaInsecure: "true",
-		"FUTURE_KEY":          "future",
+		tokenKeyAinstruct: "ainstruct",
+		"FUTURE_KEY":      "future",
 	} {
 		if got := store.Get(key); got != want {
 			t.Errorf("%s = %q, want %q (must be preserved)", key, got, want)
