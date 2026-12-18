@@ -65,10 +65,7 @@ func TestBuildContainerArgsOnceMode(t *testing.T) {
 }
 
 // TestBuildContainerArgsWorkspaceMount locks in the same-path
-// bind-mount + workdir that the kilo wrapper relies on to resolve
-// `<cwd>/tmp` and locate the worktree-local .gitignore. If either
-// disappears, the workspace-scoped tmpdir policy in
-// scripts/kilo-wrapper-lib.sh silently degrades to /tmp.
+// bind-mount + workdir so the container preserves the host cwd.
 func TestBuildContainerArgsWorkspaceMount(t *testing.T) {
 	cfg := config{
 		once:            false,
