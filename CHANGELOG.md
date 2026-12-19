@@ -1,3 +1,13 @@
+## [3.102.0](https://github.com/mbabic84/kilo-docker/compare/v3.101.0...v3.102.0) (2026-12-19)
+
+### Features
+
+* bump Kilo CLI to v7.10.0 ([ebddaea](https://github.com/mbabic84/kilo-docker/commit/ebddaeaac4f35c704e7a2d01b90c859dd9747945))
+
+### Reverts
+
+* **wrapper:** remove workspace-local tmpdir policy ([4cd99f5](https://github.com/mbabic84/kilo-docker/commit/4cd99f526f8fcad824077777228299aadd413cbf))
+
 ## [3.101.0](https://github.com/mbabic84/kilo-docker/compare/v3.100.0...v3.101.0) (2026-12-16)
 
 ### Features
