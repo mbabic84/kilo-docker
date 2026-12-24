@@ -1,3 +1,9 @@
+## [3.104.0](https://github.com/mbabic84/kilo-docker/compare/v3.103.0...v3.104.0) (2026-12-24)
+
+### Features
+
+* bump Kilo CLI to v7.11.3 ([7172ac0](https://github.com/mbabic84/kilo-docker/commit/7172ac06ee5d8f52e1e52943c044cbadabfebbfc))
+
 ## [3.103.0](https://github.com/mbabic84/kilo-docker/compare/v3.102.0...v3.103.0) (2026-12-23)
 
 ### Features
