@@ -192,41 +192,6 @@ func (s *Syncer) syncedAbsFiles() []string {
 	return files
 }
 
-// pushAll walks whitelisted directories and pushes every existing file
-// to the API. Used by the resync command after clearing the remote collection.
-func (s *Syncer) pushAll() {
-	for _, sp := range s.syncPaths {
-		abs := filepath.Join(s.kiloConfigDir, sp)
-		info, err := os.Stat(abs)
-		if err != nil {
-			continue
-		}
-		if !info.IsDir() {
-			// Single file (e.g. opencode.json)
-			if err := s.syncFile(abs); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", sp, err)
-			}
-			continue
-		}
-		// Directory — walk recursively
-		_ = filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			if fi.IsDir() {
-				return nil
-			}
-			if isExcludedName(fi.Name()) {
-				return nil
-			}
-			if err := s.syncFile(path); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", path, err)
-			}
-			return nil
-		})
-	}
-}
-
 // pushUnsynced walks whitelisted directories and pushes every file that is
 // not up-to-date: never synced (no hash entry) or changed since the last
 // successful sync. This is called on startup to catch files that were
@@ -419,28 +384,80 @@ func (s *Syncer) getDocumentByPath(relPath string) (*document, error) {
 	return findDocumentByPath(docs, relPath), nil
 }
 
+// canonicalDocumentPath cleans a remote document's local_path metadata and
+// rejects empty, absolute, or escaping paths.
+func canonicalDocumentPath(raw string) (string, bool) {
+	if raw == "" || filepath.IsAbs(raw) {
+		return "", false
+	}
+	cleaned := filepath.Clean(raw)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return cleaned, true
+}
+
 // findDocumentByPath returns the first document in docs whose local_path
 // matches relPath, or nil if not found.
 func findDocumentByPath(docs []document, relPath string) *document {
+	target := filepath.Clean(relPath)
 	for i := range docs {
-		if docs[i].Metadata["local_path"] == relPath {
+		if p, ok := canonicalDocumentPath(docs[i].Metadata["local_path"]); ok && p == target {
 			return &docs[i]
 		}
 	}
 	return nil
 }
 
-// listDocuments returns all documents in the sync collection.
+const (
+	documentsPageSize = 50
+	maxDocumentPages  = 1000
+)
+
+// listDocuments returns all documents in the sync collection, following
+// limit/offset pagination until total is reached, or until an empty/short page
+// ends pagination when total is not reported.
 func (s *Syncer) listDocuments() ([]document, error) {
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
-	if err != nil {
-		return nil, err
+	var all []document
+	seen := make(map[string]struct{})
+	offset := 0
+	for page := 1; ; page++ {
+		if page > maxDocumentPages {
+			return nil, fmt.Errorf("listing documents exceeded %d pages", maxDocumentPages)
+		}
+		path := fmt.Sprintf("/documents?collection_id=%s&limit=%d&offset=%d", s.collectionID, documentsPageSize, offset)
+		data, err := s.apiRequest("GET", path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var dr documentsResponse
+		if err := json.Unmarshal(data, &dr); err != nil {
+			return nil, fmt.Errorf("parsing documents response: %w", err)
+		}
+		if len(dr.Documents) == 0 {
+			if dr.Total > offset {
+				return nil, fmt.Errorf("documents pagination returned empty page at offset %d before total %d", offset, dr.Total)
+			}
+			break
+		}
+		for _, doc := range dr.Documents {
+			if doc.DocumentID != "" {
+				if _, ok := seen[doc.DocumentID]; ok {
+					return nil, fmt.Errorf("documents pagination returned duplicate document %s at offset %d", utils.RedactID(doc.DocumentID), offset)
+				}
+				seen[doc.DocumentID] = struct{}{}
+			}
+			all = append(all, doc)
+		}
+		offset += len(dr.Documents)
+		if dr.Total > 0 && offset >= dr.Total {
+			break
+		}
+		if dr.Total <= 0 && len(dr.Documents) < documentsPageSize {
+			break
+		}
 	}
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return nil, fmt.Errorf("parsing documents response: %w (body: %s)", err, string(data))
-	}
-	return dr.Documents, nil
+	return all, nil
 }
 
 // deduplicateByPath removes extra documents that share the same local_path,
@@ -451,19 +468,16 @@ func (s *Syncer) listDocuments() ([]document, error) {
 // accidental deletion of the wrong copy.
 func (s *Syncer) deduplicateByPath(relPath string, allDocs []document) error {
 	if allDocs == nil {
-		data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
+		docs, err := s.listDocuments()
 		if err != nil {
 			return err
 		}
-		var dr documentsResponse
-		if err := json.Unmarshal(data, &dr); err != nil {
-			return err
-		}
-		allDocs = dr.Documents
+		allDocs = docs
 	}
 	var matches []document
+	target := filepath.Clean(relPath)
 	for _, d := range allDocs {
-		if d.Metadata["local_path"] == relPath {
+		if p, ok := canonicalDocumentPath(d.Metadata["local_path"]); ok && p == target {
 			matches = append(matches, d)
 		}
 	}
@@ -511,20 +525,17 @@ func (s *Syncer) cleanupDuplicates() error {
 	}
 	defer lock.Release() //nolint:errcheck // best-effort release
 
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
+	docs, err := s.listDocuments()
 	if err != nil {
 		return err
 	}
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return err
-	}
 	byPath := make(map[string][]document)
-	for _, d := range dr.Documents {
-		if d.Metadata["local_path"] == "" {
+	for _, d := range docs {
+		p, ok := canonicalDocumentPath(d.Metadata["local_path"])
+		if !ok {
 			continue
 		}
-		byPath[d.Metadata["local_path"]] = append(byPath[d.Metadata["local_path"]], d)
+		byPath[p] = append(byPath[p], d)
 	}
 	var deleted int
 	for path, docs := range byPath {
@@ -575,6 +586,20 @@ func (s *Syncer) cleanupDuplicates() error {
 // Creates a new document if it doesn't exist, patches the existing one
 // if it does. Updates the local hash cache on success.
 func (s *Syncer) syncFile(absPath string) error {
+	return s.syncFileWithForce(absPath, false)
+}
+
+// syncFileWithForce performs the upload, skipping the push when force is false
+// and the file's hash already matches the locally cached one. force bypasses
+// only the local hash cache skip; remote content-hash equality still avoids a
+// redundant PATCH.
+func (s *Syncer) syncFileWithForce(absPath string, force bool) error {
+	return s.syncFileWithForceAndDocs(absPath, force, nil)
+}
+
+// syncFileWithForceAndDocs performs the upload using a pre-fetched document
+// list. When allDocs is nil, the collection listing is fetched per file.
+func (s *Syncer) syncFileWithForceAndDocs(absPath string, force bool, allDocs []document) error {
 	info, err := os.Stat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -596,42 +621,85 @@ func (s *Syncer) syncFile(absPath string) error {
 	}
 	defer lock.Release() //nolint:errcheck // best-effort release
 
-	return s.syncFileLocked(absPath, relPath)
+	return s.syncFileLocked(absPath, relPath, force, allDocs)
 }
 
-// syncFileLocked performs the actual sync after the flock is held.
-func (s *Syncer) syncFileLocked(absPath, relPath string) error {
+// syncFileForcedLocked uploads or updates a local file using a pre-fetched
+// document list while the caller holds the sync lock. It performs no locking
+// and does not call ensureCollection. It reports whether a create or PATCH
+// request was made.
+func (s *Syncer) syncFileForcedLocked(absPath string, allDocs []document) (bool, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, fmt.Errorf("file no longer exists: %s", absPath)
+		}
+		return false, err
+	}
+	if info.IsDir() {
+		return false, fmt.Errorf("not a regular file: %s", absPath)
+	}
+	relPath := strings.TrimPrefix(absPath, s.kiloConfigDir+"/")
+	return s.syncFileLockedWithOutcome(absPath, relPath, true, allDocs)
+}
+
+func (s *Syncer) syncFileLocked(absPath, relPath string, force bool, allDocs []document) error {
+	_, err := s.syncFileLockedWithOutcome(absPath, relPath, force, allDocs)
+	return err
+}
+
+// syncFileLockedWithOutcome performs the actual sync after the flock is held.
+// When force is false, an unchanged local file is skipped. When force is true,
+// the local hash cache skip is bypassed, but a remote document whose
+// content_hash already equals the local content hash is still not PATCHed.
+// allDocs may be a pre-fetched document list; nil means the listing is fetched
+// here. It reports whether a create or PATCH request was made.
+func (s *Syncer) syncFileLockedWithOutcome(absPath, relPath string, force bool, allDocs []document) (bool, error) {
 	title := filepath.Base(absPath)
 	content, err := os.ReadFile(absPath)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", absPath, err)
+		return false, fmt.Errorf("reading %s: %w", absPath, err)
 	}
 	localHash := computeLocalHash(content)
-	if localHashGetUnlocked(s.localHashFile, relPath) == localHash {
+	if !force && localHashGetUnlocked(s.localHashFile, relPath) == localHash {
 		utils.Log("[ainstruct-sync] Skipped (unchanged): %s\n", relPath)
-		return nil
+		return false, nil
 	}
-	allDocs, err := s.listDocuments()
-	if err != nil {
-		return err
+	docs := allDocs
+	if docs == nil {
+		listed, err := s.listDocuments()
+		if err != nil {
+			return false, err
+		}
+		docs = listed
 	}
-	existing := findDocumentByPath(allDocs, relPath)
+	existing := findDocumentByPath(docs, relPath)
 	if s.authExpired {
-		return fmt.Errorf("auth expired")
+		return false, fmt.Errorf("auth expired")
 	}
 	if existing != nil {
+		if existing.ContentHash == localHash {
+			if err := s.hashSetUnlocked(relPath, existing.ContentHash); err != nil {
+				utils.LogWarn("[ainstruct-sync] Warning: hash update failed for %s: %v\n", relPath, err, utils.WithOutput())
+			}
+			if err := localHashSetUnlocked(s.localHashFile, relPath, localHash); err != nil {
+				utils.LogWarn("[ainstruct-sync] Warning: local hash update failed for %s: %v\n", relPath, err, utils.WithOutput())
+			}
+			utils.Log("[ainstruct-sync] Unchanged (remote matches): %s\n", relPath, utils.WithOutput())
+			return false, nil
+		}
 		if err := s.patchDocument(existing, relPath, content); err != nil {
-			return err
+			return false, err
 		}
 	} else {
-		if err := s.createDocument(absPath, relPath, title, content, allDocs); err != nil {
-			return err
+		if err := s.createDocument(absPath, relPath, title, content, docs); err != nil {
+			return false, err
 		}
 	}
 	if err := localHashSetUnlocked(s.localHashFile, relPath, localHash); err != nil {
 		utils.LogWarn("[ainstruct-sync] Warning: local hash update failed for %s: %v\n", relPath, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (s *Syncer) patchDocument(existing *document, relPath string, content []byte) error {
@@ -723,55 +791,210 @@ func (s *Syncer) deleteByPath(relPath string) error {
 	return nil
 }
 
-// listSyncFiles lists all ainstruct sync files with their metadata
-func (s *Syncer) listSyncFiles(humanReadable bool) error {
+// listLocalSyncFiles returns the relative paths of all local files in the
+// sync whitelist, using the same walk rules as the existing sync operations
+// (whitelisted paths, recursive directories, .bak-* names excluded).
+func (s *Syncer) listLocalSyncFiles() ([]string, error) {
+	var paths []string
+	for _, sp := range s.syncPaths {
+		abs := filepath.Join(s.kiloConfigDir, sp)
+		info, err := os.Lstat(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to follow symlink %s", sp)
+		}
+		if !info.IsDir() {
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s is not a regular file", sp)
+			}
+			relPath := strings.TrimPrefix(abs, s.kiloConfigDir+"/")
+			if s.isSyncedPath(relPath) {
+				paths = append(paths, relPath)
+			}
+			continue
+		}
+		err = filepath.Walk(abs, func(path string, fi os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				if os.IsNotExist(walkErr) {
+					return nil
+				}
+				return walkErr
+			}
+			if fi.IsDir() {
+				return nil
+			}
+			if isExcludedName(fi.Name()) {
+				return nil
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to follow symlink %s", path)
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", path)
+			}
+			relPath := strings.TrimPrefix(path, s.kiloConfigDir+"/")
+			if s.isSyncedPath(relPath) {
+				paths = append(paths, relPath)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+type syncFileRow struct {
+	path     string
+	status   string
+	size     string
+	modified string
+}
+
+const (
+	syncStatusSynced     = "synced"
+	syncStatusChanged    = "changed"
+	syncStatusLocalOnly  = "local-only"
+	syncStatusRemoteOnly = "remote-only"
+	syncStatusError      = "error"
+)
+
+func formatSyncFileSize(size int64, humanReadable bool) string {
+	if humanReadable {
+		return formatFileSize(size)
+	}
+	return fmt.Sprintf("%d B", size)
+}
+
+func formatSyncFileRow(row syncFileRow) string {
+	return fmt.Sprintf("%-50s %-12s %-12s %-20s", row.path, row.status, row.size, row.modified)
+}
+
+// buildSyncFileRows lists both remote documents and local synced files, merging
+// them by canonical relative path and computing a sync status for each row.
+func (s *Syncer) buildSyncFileRows(humanReadable bool) ([]syncFileRow, error) {
 	if err := s.ensureCollection(); err != nil {
+		return nil, err
+	}
+	docs, err := s.listDocuments()
+	if err != nil {
+		return nil, fmt.Errorf("listing documents: %w", err)
+	}
+	if s.authExpired {
+		return nil, fmt.Errorf("auth expired")
+	}
+
+	localFiles, err := s.listLocalSyncFiles()
+	if err != nil {
+		return nil, fmt.Errorf("listing local sync files: %w", err)
+	}
+	localInfos := make(map[string]os.FileInfo, len(localFiles))
+	for _, relPath := range localFiles {
+		info, err := os.Stat(filepath.Join(s.kiloConfigDir, relPath))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("stat %s: %w", relPath, err)
+		}
+		localInfos[relPath] = info
+	}
+
+	rows := make([]syncFileRow, 0, len(docs)+len(localFiles))
+	remotePaths := make(map[string]struct{})
+	for _, doc := range docs {
+		rawPath := doc.Metadata["local_path"]
+		if rawPath == "" {
+			continue
+		}
+		relPath, ok := canonicalDocumentPath(rawPath)
+		if !ok || !s.isSyncedPath(relPath) {
+			continue
+		}
+		remotePaths[relPath] = struct{}{}
+
+		info, hasLocal := localInfos[relPath]
+		if !hasLocal {
+			rows = append(rows, syncFileRow{
+				path:     relPath,
+				status:   syncStatusRemoteOnly,
+				size:     "-",
+				modified: "-",
+			})
+			continue
+		}
+
+		status := syncStatusChanged
+		content, readErr := os.ReadFile(filepath.Join(s.kiloConfigDir, relPath))
+		if readErr != nil {
+			status = syncStatusError
+		} else if computeLocalHash(content) == doc.ContentHash {
+			status = syncStatusSynced
+		}
+		rows = append(rows, syncFileRow{
+			path:     relPath,
+			status:   status,
+			size:     formatSyncFileSize(info.Size(), humanReadable),
+			modified: info.ModTime().Format("2006-01-02 15:04"),
+		})
+	}
+
+	for _, relPath := range localFiles {
+		if _, ok := remotePaths[relPath]; ok {
+			continue
+		}
+		info, ok := localInfos[relPath]
+		if !ok {
+			continue
+		}
+		rows = append(rows, syncFileRow{
+			path:     relPath,
+			status:   syncStatusLocalOnly,
+			size:     formatSyncFileSize(info.Size(), humanReadable),
+			modified: info.ModTime().Format("2006-01-02 15:04"),
+		})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].path == rows[j].path {
+			return rows[i].status < rows[j].status
+		}
+		return rows[i].path < rows[j].path
+	})
+	return rows, nil
+}
+
+// renderSyncFileList formats the sync ls table lines (without the log prefix).
+func renderSyncFileList(rows []syncFileRow) []string {
+	if len(rows) == 0 {
+		return []string{"No sync files found"}
+	}
+	lines := []string{
+		formatSyncFileRow(syncFileRow{path: "FILE", status: "STATUS", size: "SIZE", modified: "MODIFIED"}),
+		formatSyncFileRow(syncFileRow{path: "----", status: "------", size: "----", modified: "--------"}),
+	}
+	for _, row := range rows {
+		lines = append(lines, formatSyncFileRow(row))
+	}
+	return lines
+}
+
+// listSyncFiles lists local and remote sync files with a status column.
+func (s *Syncer) listSyncFiles(humanReadable bool) error {
+	rows, err := s.buildSyncFileRows(humanReadable)
+	if err != nil {
 		return err
 	}
-
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
-	if err != nil {
-		return fmt.Errorf("listing documents: %w", err)
+	for _, line := range renderSyncFileList(rows) {
+		logSyncOutput("%s\n", line)
 	}
-
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return fmt.Errorf("parsing documents response: %w (body: %s)", err, string(data))
-	}
-
-	if len(dr.Documents) == 0 {
-		logSyncOutput("No sync files found\n")
-		return nil
-	}
-
-	logSyncOutput("%-50s %-12s %-20s\n", "FILE", "SIZE", "MODIFIED")
-	logSyncOutput("%-50s %-12s %-20s\n", "----", "----", "--------")
-
-	for _, doc := range dr.Documents {
-		if doc.Metadata["local_path"] == "" {
-			continue
-		}
-		if !s.isSyncedPath(doc.Metadata["local_path"]) {
-			continue
-		}
-
-		// Try to get file info for size and modification time
-		size := "-"
-		modTime := "-"
-
-		absPath := filepath.Join(s.kiloConfigDir, doc.Metadata["local_path"])
-		if info, err := os.Stat(absPath); err == nil {
-			if humanReadable {
-				size = formatFileSize(info.Size())
-			} else {
-				size = fmt.Sprintf("%d B", info.Size())
-			}
-			modTime = info.ModTime().Format("2006-01-02 15:04")
-		}
-
-		logSyncOutput("%-50s %-12s %-20s\n", doc.Metadata["local_path"], size, modTime)
-	}
-
 	return nil
 }
 
@@ -859,21 +1082,16 @@ func (s *Syncer) pullCollection() error {
 		return nil
 	}
 	utils.Log("[ainstruct-sync] Pulling documents from collection %s\n", utils.RedactID(s.collectionID))
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
+	docs, err := s.listDocuments()
 	if err != nil {
 		return fmt.Errorf("listing documents: %w", err)
 	}
-	utils.Log("[ainstruct-sync] Pull: GET /documents response: %s\n", utils.Redact(string(data)))
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return fmt.Errorf("parsing documents response: %w (body: %s)", err, string(data))
-	}
-	if len(dr.Documents) == 0 {
+	if len(docs) == 0 {
 		utils.Log("[ainstruct-sync] Collection is empty — nothing to pull\n")
 		return nil
 	}
-	utils.Log("[ainstruct-sync] Pull: processing %d documents\n", len(dr.Documents))
-	for i, doc := range dr.Documents {
+	utils.Log("[ainstruct-sync] Pull: processing %d documents\n", len(docs))
+	for i, doc := range docs {
 		relPath := doc.Metadata["local_path"]
 		utils.Log("[ainstruct-sync] Pull: doc[%d] id=%s relPath=%q contentHash=%s\n", i, utils.RedactID(doc.DocumentID), relPath, doc.ContentHash)
 		if relPath == "" {
@@ -921,40 +1139,5 @@ func (s *Syncer) pullCollection() error {
 		}
 		utils.Log("[ainstruct-sync] Pulled: %s\n", relPath)
 	}
-	return nil
-}
-
-// deleteAllDocuments removes every document in the collection.
-// Used by the reset-sync subcommand to clear stale paths.
-func (s *Syncer) deleteAllDocuments() error {
-	found, err := s.findCollection()
-	if err != nil {
-		return err
-	}
-	if !found {
-		utils.Log("[ainstruct-sync] No collection found — nothing to delete\n")
-		return nil
-	}
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
-	if err != nil {
-		return fmt.Errorf("listing documents: %w", err)
-	}
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return fmt.Errorf("parsing documents response: %w", err)
-	}
-	if len(dr.Documents) == 0 {
-		utils.Log("[ainstruct-sync] Collection is empty — nothing to delete\n")
-		return nil
-	}
-	utils.Log("[ainstruct-sync] Deleting %d documents from collection %s...\n", len(dr.Documents), utils.RedactID(s.collectionID))
-	for _, doc := range dr.Documents {
-		if _, err := s.apiRequest("DELETE", "/documents/"+doc.DocumentID, nil); err != nil {
-			utils.LogError("[ainstruct-sync] Failed to delete %s (%s): %v\n", doc.Metadata["local_path"], utils.RedactID(doc.DocumentID), err)
-			continue
-		}
-		utils.Log("[ainstruct-sync] Deleted: %s\n", doc.Metadata["local_path"])
-	}
-	utils.Log("[ainstruct-sync] Done. Restart the container to re-sync with correct paths.\n")
 	return nil
 }

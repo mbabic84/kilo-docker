@@ -35,7 +35,6 @@ func TestSubcommandsContainsAllInternal(t *testing.T) {
 		"mcp-config",
 		"secrets",
 		"sync",
-		"resync",
 		"zellij-attach",
 		"completions",
 		"help",
@@ -101,7 +100,6 @@ func TestResolveCommandInternalSubcommands(t *testing.T) {
 		"mcp-config",
 		"secrets",
 		"sync",
-		"resync",
 		"zellij-attach",
 		"completions",
 		"help",
@@ -115,6 +113,17 @@ func TestResolveCommandInternalSubcommands(t *testing.T) {
 		if binary != "" {
 			t.Errorf("resolveCommand(%q): expected empty binary for internal subcommand, got %q", name, binary)
 		}
+	}
+}
+
+// TestResyncSubcommandRemoved verifies that the superseded resync command is
+// no longer an internal subcommand.
+func TestResyncSubcommandRemoved(t *testing.T) {
+	if subcommands["resync"] {
+		t.Error("resync should not be in subcommands map")
+	}
+	if _, passthrough := resolveCommand("resync"); !passthrough {
+		t.Error("resync should not resolve as an internal subcommand")
 	}
 }
 
@@ -276,6 +285,10 @@ func TestCommandWithSubcommand(t *testing.T) {
 		{"backup", nil, "backup"},
 		{"sync", []string{"ls"}, "sync ls"},
 		{"sync", []string{"rm"}, "sync rm"},
+		{"sync", []string{"pull"}, "sync pull"},
+		{"sync", []string{"push"}, "sync push"},
+		{"sync", []string{"pull", "--delete"}, "sync pull"},
+		{"sync", []string{"resync"}, "sync"},
 		{"secrets", []string{"setup"}, "secrets setup"},
 		{"secrets", []string{"set"}, "secrets"},
 		{"secrets", []string{"unknown"}, "secrets"},

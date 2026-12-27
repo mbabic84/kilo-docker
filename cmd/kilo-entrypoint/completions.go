@@ -30,8 +30,8 @@ const bashCompletionScript = `_kilo_entrypoint_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="update-config backup restore mcp-config secrets sync resync zellij-attach help completions"
-    sync_subcommands="ls rm"
+    commands="update-config backup restore mcp-config secrets sync zellij-attach help completions"
+    sync_subcommands="ls rm pull push"
     secrets_subcommands="list set unset setup migrate materialize run path"
 
     # Top-level command completion (kilo-entrypoint <TAB>)
@@ -46,6 +46,12 @@ const bashCompletionScript = `_kilo_entrypoint_completions() {
                 COMPREPLY=( $(compgen -W "$sync_subcommands" -- "$cur") )
                 return 0
             fi
+            case "${COMP_WORDS[2]}" in
+                pull|push)
+                    COMPREPLY=( $(compgen -W "--delete -D --yes -y" -- "$cur") )
+                    return 0
+                    ;;
+            esac
             ;;
         secrets)
             if [ "${COMP_CWORD}" -eq 2 ]; then
@@ -90,7 +96,6 @@ _kilo_entrypoint() {
         'mcp-config:Apply MCP enabled states from encrypted stores'
         'secrets:Manage config secrets and materialize runtime files'
         'sync:Start ainstruct file watcher + REST sync'
-        'resync:Delete all remote documents and re-push local files'
         'zellij-attach:Attach to existing zellij session'
         'help:Show help message'
         'completions:Generate shell completion scripts'
@@ -98,8 +103,10 @@ _kilo_entrypoint() {
 
     local -a sync_subcommands
     sync_subcommands=(
-        'ls:List all ainstruct sync files'
+        'ls:List sync files with status'
         'rm:Remove a specific sync file'
+        'pull:Pull remote documents into local sync files'
+        'push:Push local sync files to remote documents'
     )
 
     local -a secrets_subcommands
@@ -127,6 +134,8 @@ _kilo_entrypoint() {
                 sync)
                     if (( ${#words[@]} == 2 )); then
                         _describe 'subcommand' sync_subcommands
+                    elif [[ ${words[2]} == (pull|push) ]]; then
+                        _values 'option' '--delete[Delete targets absent from source]' '-D[Delete targets absent from source]' '--yes[Skip deletion confirmation]' '-y[Skip deletion confirmation]'
                     fi
                     ;;
                 secrets)
@@ -166,14 +175,19 @@ complete -c kilo-entrypoint -n '__fish_use_subcommand' -a restore -d 'Extract ta
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a mcp-config -d 'Apply MCP enabled states'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a secrets -d 'Manage config secrets'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a sync -d 'Start ainstruct file watcher + REST sync'
-complete -c kilo-entrypoint -n '__fish_use_subcommand' -a resync -d 'Delete and re-push all remote documents'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a zellij-attach -d 'Attach to existing zellij session'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a completions -d 'Generate completions'
 
 # Sync sub-subcommands
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a ls -d 'List all ainstruct sync files'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a ls -d 'List sync files with status'
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a rm -d 'Remove a specific sync file'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a pull -d 'Pull remote documents into local sync files'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a push -d 'Push local sync files to remote documents'
+
+# Sync pull/push options
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync; and __fish_seen_subcommand_from pull push' -l delete -s D -d 'Delete targets absent from source'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync; and __fish_seen_subcommand_from pull push' -l yes -s y -d 'Skip deletion confirmation'
 
 # Secrets sub-subcommands
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from secrets' -a list -d 'List secrets'
