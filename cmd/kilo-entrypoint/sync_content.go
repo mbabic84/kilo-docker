@@ -192,41 +192,6 @@ func (s *Syncer) syncedAbsFiles() []string {
 	return files
 }
 
-// pushAll walks whitelisted directories and pushes every existing file
-// to the API. Used by the resync command after clearing the remote collection.
-func (s *Syncer) pushAll() {
-	for _, sp := range s.syncPaths {
-		abs := filepath.Join(s.kiloConfigDir, sp)
-		info, err := os.Stat(abs)
-		if err != nil {
-			continue
-		}
-		if !info.IsDir() {
-			// Single file (e.g. opencode.json)
-			if err := s.syncFile(abs); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", sp, err)
-			}
-			continue
-		}
-		// Directory — walk recursively
-		_ = filepath.Walk(abs, func(path string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			if fi.IsDir() {
-				return nil
-			}
-			if isExcludedName(fi.Name()) {
-				return nil
-			}
-			if err := s.syncFile(path); err != nil && !s.authExpired {
-				utils.LogError("[ainstruct-sync] Initial push error for %s: %v\n", path, err)
-			}
-			return nil
-		})
-	}
-}
-
 // pushUnsynced walks whitelisted directories and pushes every file that is
 // not up-to-date: never synced (no hash entry) or changed since the last
 // successful sync. This is called on startup to catch files that were
@@ -621,6 +586,20 @@ func (s *Syncer) cleanupDuplicates() error {
 // Creates a new document if it doesn't exist, patches the existing one
 // if it does. Updates the local hash cache on success.
 func (s *Syncer) syncFile(absPath string) error {
+	return s.syncFileWithForce(absPath, false)
+}
+
+// syncFileWithForce performs the upload, skipping the push when force is false
+// and the file's hash already matches the locally cached one. force bypasses
+// only the local hash cache skip; remote content-hash equality still avoids a
+// redundant PATCH.
+func (s *Syncer) syncFileWithForce(absPath string, force bool) error {
+	return s.syncFileWithForceAndDocs(absPath, force, nil)
+}
+
+// syncFileWithForceAndDocs performs the upload using a pre-fetched document
+// list. When allDocs is nil, the collection listing is fetched per file.
+func (s *Syncer) syncFileWithForceAndDocs(absPath string, force bool, allDocs []document) error {
 	info, err := os.Stat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -642,42 +621,85 @@ func (s *Syncer) syncFile(absPath string) error {
 	}
 	defer lock.Release() //nolint:errcheck // best-effort release
 
-	return s.syncFileLocked(absPath, relPath)
+	return s.syncFileLocked(absPath, relPath, force, allDocs)
 }
 
-// syncFileLocked performs the actual sync after the flock is held.
-func (s *Syncer) syncFileLocked(absPath, relPath string) error {
+// syncFileForcedLocked uploads or updates a local file using a pre-fetched
+// document list while the caller holds the sync lock. It performs no locking
+// and does not call ensureCollection. It reports whether a create or PATCH
+// request was made.
+func (s *Syncer) syncFileForcedLocked(absPath string, allDocs []document) (bool, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, fmt.Errorf("file no longer exists: %s", absPath)
+		}
+		return false, err
+	}
+	if info.IsDir() {
+		return false, fmt.Errorf("not a regular file: %s", absPath)
+	}
+	relPath := strings.TrimPrefix(absPath, s.kiloConfigDir+"/")
+	return s.syncFileLockedWithOutcome(absPath, relPath, true, allDocs)
+}
+
+func (s *Syncer) syncFileLocked(absPath, relPath string, force bool, allDocs []document) error {
+	_, err := s.syncFileLockedWithOutcome(absPath, relPath, force, allDocs)
+	return err
+}
+
+// syncFileLockedWithOutcome performs the actual sync after the flock is held.
+// When force is false, an unchanged local file is skipped. When force is true,
+// the local hash cache skip is bypassed, but a remote document whose
+// content_hash already equals the local content hash is still not PATCHed.
+// allDocs may be a pre-fetched document list; nil means the listing is fetched
+// here. It reports whether a create or PATCH request was made.
+func (s *Syncer) syncFileLockedWithOutcome(absPath, relPath string, force bool, allDocs []document) (bool, error) {
 	title := filepath.Base(absPath)
 	content, err := os.ReadFile(absPath)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", absPath, err)
+		return false, fmt.Errorf("reading %s: %w", absPath, err)
 	}
 	localHash := computeLocalHash(content)
-	if localHashGetUnlocked(s.localHashFile, relPath) == localHash {
+	if !force && localHashGetUnlocked(s.localHashFile, relPath) == localHash {
 		utils.Log("[ainstruct-sync] Skipped (unchanged): %s\n", relPath)
-		return nil
+		return false, nil
 	}
-	allDocs, err := s.listDocuments()
-	if err != nil {
-		return err
+	docs := allDocs
+	if docs == nil {
+		listed, err := s.listDocuments()
+		if err != nil {
+			return false, err
+		}
+		docs = listed
 	}
-	existing := findDocumentByPath(allDocs, relPath)
+	existing := findDocumentByPath(docs, relPath)
 	if s.authExpired {
-		return fmt.Errorf("auth expired")
+		return false, fmt.Errorf("auth expired")
 	}
 	if existing != nil {
+		if existing.ContentHash == localHash {
+			if err := s.hashSetUnlocked(relPath, existing.ContentHash); err != nil {
+				utils.LogWarn("[ainstruct-sync] Warning: hash update failed for %s: %v\n", relPath, err, utils.WithOutput())
+			}
+			if err := localHashSetUnlocked(s.localHashFile, relPath, localHash); err != nil {
+				utils.LogWarn("[ainstruct-sync] Warning: local hash update failed for %s: %v\n", relPath, err, utils.WithOutput())
+			}
+			utils.Log("[ainstruct-sync] Unchanged (remote matches): %s\n", relPath, utils.WithOutput())
+			return false, nil
+		}
 		if err := s.patchDocument(existing, relPath, content); err != nil {
-			return err
+			return false, err
 		}
 	} else {
-		if err := s.createDocument(absPath, relPath, title, content, allDocs); err != nil {
-			return err
+		if err := s.createDocument(absPath, relPath, title, content, docs); err != nil {
+			return false, err
 		}
 	}
 	if err := localHashSetUnlocked(s.localHashFile, relPath, localHash); err != nil {
 		utils.LogWarn("[ainstruct-sync] Warning: local hash update failed for %s: %v\n", relPath, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (s *Syncer) patchDocument(existing *document, relPath string, content []byte) error {
@@ -1117,40 +1139,5 @@ func (s *Syncer) pullCollection() error {
 		}
 		utils.Log("[ainstruct-sync] Pulled: %s\n", relPath)
 	}
-	return nil
-}
-
-// deleteAllDocuments removes every document in the collection.
-// Used by the reset-sync subcommand to clear stale paths.
-func (s *Syncer) deleteAllDocuments() error {
-	found, err := s.findCollection()
-	if err != nil {
-		return err
-	}
-	if !found {
-		utils.Log("[ainstruct-sync] No collection found — nothing to delete\n")
-		return nil
-	}
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
-	if err != nil {
-		return fmt.Errorf("listing documents: %w", err)
-	}
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return fmt.Errorf("parsing documents response: %w", err)
-	}
-	if len(dr.Documents) == 0 {
-		utils.Log("[ainstruct-sync] Collection is empty — nothing to delete\n")
-		return nil
-	}
-	utils.Log("[ainstruct-sync] Deleting %d documents from collection %s...\n", len(dr.Documents), utils.RedactID(s.collectionID))
-	for _, doc := range dr.Documents {
-		if _, err := s.apiRequest("DELETE", "/documents/"+doc.DocumentID, nil); err != nil {
-			utils.LogError("[ainstruct-sync] Failed to delete %s (%s): %v\n", doc.Metadata["local_path"], utils.RedactID(doc.DocumentID), err)
-			continue
-		}
-		utils.Log("[ainstruct-sync] Deleted: %s\n", doc.Metadata["local_path"])
-	}
-	utils.Log("[ainstruct-sync] Done. Restart the container to re-sync with correct paths.\n")
 	return nil
 }
