@@ -98,7 +98,7 @@ _kilo_entrypoint() {
 
     local -a sync_subcommands
     sync_subcommands=(
-        'ls:List all ainstruct sync files'
+        'ls:List sync files with status'
         'rm:Remove a specific sync file'
     )
 
@@ -172,7 +172,7 @@ complete -c kilo-entrypoint -n '__fish_use_subcommand' -a help -d 'Show help'
 complete -c kilo-entrypoint -n '__fish_use_subcommand' -a completions -d 'Generate completions'
 
 # Sync sub-subcommands
-complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a ls -d 'List all ainstruct sync files'
+complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a ls -d 'List sync files with status'
 complete -c kilo-entrypoint -n '__fish_seen_subcommand_from sync' -a rm -d 'Remove a specific sync file'
 
 # Secrets sub-subcommands

@@ -100,7 +100,7 @@ func printHelp() {
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "mcp-config", "Apply MCP enabled states from encrypted stores"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "secrets", "Manage config secrets and materialize runtime files"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync", "Start ainstruct file watcher + REST sync"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync ls", "List all ainstruct sync files"))
+	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync ls", "List sync files with status (local/remote)"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync rm <file>", "Remove a specific sync file (local and remote)"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "resync", "Delete all remote documents and re-push local files"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "zellij-attach", "Attach to existing zellij session"))
@@ -267,7 +267,7 @@ Start ainstruct file watcher and REST sync, or manage sync files.
 
 Commands:
   (no command)          Start the file watcher and sync loop
-  ls                    List all ainstruct sync files
+  ls                    List sync files with status
   rm <file>             Remove a specific sync file (local and remote)
 
 Options:
@@ -284,7 +284,7 @@ Examples:
 	case "sync ls":
 		help = `Usage: kilo-entrypoint sync ls
 
-List all ainstruct sync files.
+List sync files with status, including local-only and remote-only files.
 
 Options:
   -h, --help            Show this help message
