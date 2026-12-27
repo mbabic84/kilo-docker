@@ -769,55 +769,210 @@ func (s *Syncer) deleteByPath(relPath string) error {
 	return nil
 }
 
-// listSyncFiles lists all ainstruct sync files with their metadata
-func (s *Syncer) listSyncFiles(humanReadable bool) error {
+// listLocalSyncFiles returns the relative paths of all local files in the
+// sync whitelist, using the same walk rules as the existing sync operations
+// (whitelisted paths, recursive directories, .bak-* names excluded).
+func (s *Syncer) listLocalSyncFiles() ([]string, error) {
+	var paths []string
+	for _, sp := range s.syncPaths {
+		abs := filepath.Join(s.kiloConfigDir, sp)
+		info, err := os.Lstat(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to follow symlink %s", sp)
+		}
+		if !info.IsDir() {
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s is not a regular file", sp)
+			}
+			relPath := strings.TrimPrefix(abs, s.kiloConfigDir+"/")
+			if s.isSyncedPath(relPath) {
+				paths = append(paths, relPath)
+			}
+			continue
+		}
+		err = filepath.Walk(abs, func(path string, fi os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				if os.IsNotExist(walkErr) {
+					return nil
+				}
+				return walkErr
+			}
+			if fi.IsDir() {
+				return nil
+			}
+			if isExcludedName(fi.Name()) {
+				return nil
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to follow symlink %s", path)
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", path)
+			}
+			relPath := strings.TrimPrefix(path, s.kiloConfigDir+"/")
+			if s.isSyncedPath(relPath) {
+				paths = append(paths, relPath)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+type syncFileRow struct {
+	path     string
+	status   string
+	size     string
+	modified string
+}
+
+const (
+	syncStatusSynced     = "synced"
+	syncStatusChanged    = "changed"
+	syncStatusLocalOnly  = "local-only"
+	syncStatusRemoteOnly = "remote-only"
+	syncStatusError      = "error"
+)
+
+func formatSyncFileSize(size int64, humanReadable bool) string {
+	if humanReadable {
+		return formatFileSize(size)
+	}
+	return fmt.Sprintf("%d B", size)
+}
+
+func formatSyncFileRow(row syncFileRow) string {
+	return fmt.Sprintf("%-50s %-12s %-12s %-20s", row.path, row.status, row.size, row.modified)
+}
+
+// buildSyncFileRows lists both remote documents and local synced files, merging
+// them by canonical relative path and computing a sync status for each row.
+func (s *Syncer) buildSyncFileRows(humanReadable bool) ([]syncFileRow, error) {
 	if err := s.ensureCollection(); err != nil {
+		return nil, err
+	}
+	docs, err := s.listDocuments()
+	if err != nil {
+		return nil, fmt.Errorf("listing documents: %w", err)
+	}
+	if s.authExpired {
+		return nil, fmt.Errorf("auth expired")
+	}
+
+	localFiles, err := s.listLocalSyncFiles()
+	if err != nil {
+		return nil, fmt.Errorf("listing local sync files: %w", err)
+	}
+	localInfos := make(map[string]os.FileInfo, len(localFiles))
+	for _, relPath := range localFiles {
+		info, err := os.Stat(filepath.Join(s.kiloConfigDir, relPath))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("stat %s: %w", relPath, err)
+		}
+		localInfos[relPath] = info
+	}
+
+	rows := make([]syncFileRow, 0, len(docs)+len(localFiles))
+	remotePaths := make(map[string]struct{})
+	for _, doc := range docs {
+		rawPath := doc.Metadata["local_path"]
+		if rawPath == "" {
+			continue
+		}
+		relPath, ok := canonicalDocumentPath(rawPath)
+		if !ok || !s.isSyncedPath(relPath) {
+			continue
+		}
+		remotePaths[relPath] = struct{}{}
+
+		info, hasLocal := localInfos[relPath]
+		if !hasLocal {
+			rows = append(rows, syncFileRow{
+				path:     relPath,
+				status:   syncStatusRemoteOnly,
+				size:     "-",
+				modified: "-",
+			})
+			continue
+		}
+
+		status := syncStatusChanged
+		content, readErr := os.ReadFile(filepath.Join(s.kiloConfigDir, relPath))
+		if readErr != nil {
+			status = syncStatusError
+		} else if computeLocalHash(content) == doc.ContentHash {
+			status = syncStatusSynced
+		}
+		rows = append(rows, syncFileRow{
+			path:     relPath,
+			status:   status,
+			size:     formatSyncFileSize(info.Size(), humanReadable),
+			modified: info.ModTime().Format("2006-01-02 15:04"),
+		})
+	}
+
+	for _, relPath := range localFiles {
+		if _, ok := remotePaths[relPath]; ok {
+			continue
+		}
+		info, ok := localInfos[relPath]
+		if !ok {
+			continue
+		}
+		rows = append(rows, syncFileRow{
+			path:     relPath,
+			status:   syncStatusLocalOnly,
+			size:     formatSyncFileSize(info.Size(), humanReadable),
+			modified: info.ModTime().Format("2006-01-02 15:04"),
+		})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].path == rows[j].path {
+			return rows[i].status < rows[j].status
+		}
+		return rows[i].path < rows[j].path
+	})
+	return rows, nil
+}
+
+// renderSyncFileList formats the sync ls table lines (without the log prefix).
+func renderSyncFileList(rows []syncFileRow) []string {
+	if len(rows) == 0 {
+		return []string{"No sync files found"}
+	}
+	lines := []string{
+		formatSyncFileRow(syncFileRow{path: "FILE", status: "STATUS", size: "SIZE", modified: "MODIFIED"}),
+		formatSyncFileRow(syncFileRow{path: "----", status: "------", size: "----", modified: "--------"}),
+	}
+	for _, row := range rows {
+		lines = append(lines, formatSyncFileRow(row))
+	}
+	return lines
+}
+
+// listSyncFiles lists local and remote sync files with a status column.
+func (s *Syncer) listSyncFiles(humanReadable bool) error {
+	rows, err := s.buildSyncFileRows(humanReadable)
+	if err != nil {
 		return err
 	}
-
-	data, err := s.apiRequest("GET", "/documents?collection_id="+s.collectionID, nil)
-	if err != nil {
-		return fmt.Errorf("listing documents: %w", err)
+	for _, line := range renderSyncFileList(rows) {
+		logSyncOutput("%s\n", line)
 	}
-
-	var dr documentsResponse
-	if err := json.Unmarshal(data, &dr); err != nil {
-		return fmt.Errorf("parsing documents response: %w (body: %s)", err, string(data))
-	}
-
-	if len(dr.Documents) == 0 {
-		logSyncOutput("No sync files found\n")
-		return nil
-	}
-
-	logSyncOutput("%-50s %-12s %-20s\n", "FILE", "SIZE", "MODIFIED")
-	logSyncOutput("%-50s %-12s %-20s\n", "----", "----", "--------")
-
-	for _, doc := range dr.Documents {
-		if doc.Metadata["local_path"] == "" {
-			continue
-		}
-		if !s.isSyncedPath(doc.Metadata["local_path"]) {
-			continue
-		}
-
-		// Try to get file info for size and modification time
-		size := "-"
-		modTime := "-"
-
-		absPath := filepath.Join(s.kiloConfigDir, doc.Metadata["local_path"])
-		if info, err := os.Stat(absPath); err == nil {
-			if humanReadable {
-				size = formatFileSize(info.Size())
-			} else {
-				size = fmt.Sprintf("%d B", info.Size())
-			}
-			modTime = info.ModTime().Format("2006-01-02 15:04")
-		}
-
-		logSyncOutput("%-50s %-12s %-20s\n", doc.Metadata["local_path"], size, modTime)
-	}
-
 	return nil
 }
 
