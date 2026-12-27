@@ -1,3 +1,14 @@
+## [3.105.0](https://github.com/mbabic84/kilo-docker/compare/v3.104.0...v3.105.0) (2026-12-27)
+
+### Features
+
+* **sync:** add manual sync pull and push commands ([13a0442](https://github.com/mbabic84/kilo-docker/commit/13a04424e7aef908648c638353e1ae02088df146))
+* **sync:** add status column and local-only rows to sync ls ([2273d0e](https://github.com/mbabic84/kilo-docker/commit/2273d0ee23ac5b664def2c9041713f354d4d5626))
+
+### Bug Fixes
+
+* **sync:** paginate document listing and canonicalize paths ([64649dc](https://github.com/mbabic84/kilo-docker/commit/64649dcf224b1829ebbabf15d6b24e5745f62fdb))
+
 ## [3.104.0](https://github.com/mbabic84/kilo-docker/compare/v3.103.0...v3.104.0) (2026-12-24)
 
 ### Features
