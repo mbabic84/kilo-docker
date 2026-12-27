@@ -12,7 +12,6 @@
 //	mcp-config      Apply MCP enabled states from encrypted stores
 //	secrets         Manage config secrets and materialize runtime files
 //	sync            Start ainstruct file watcher + REST sync
-//	resync          Delete all remote documents and re-push local files
 package main
 
 import (
@@ -36,7 +35,6 @@ var subcommands = map[string]bool{
 	"mcp-config":    true,
 	"secrets":       true,
 	"sync":          true,
-	"resync":        true,
 	"zellij-attach": true,
 	"completions":   true,
 	"help":          true,
@@ -102,13 +100,16 @@ func printHelp() {
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync", "Start ainstruct file watcher + REST sync"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync ls", "List sync files with status (local/remote)"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync rm <file>", "Remove a specific sync file (local and remote)"))
-	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "resync", "Delete all remote documents and re-push local files"))
+	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync pull", "Pull remote documents into local sync files"))
+	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "sync push", "Push local sync files to remote documents"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "zellij-attach", "Attach to existing zellij session"))
 	cmdLines = append(cmdLines, fmt.Sprintf("  %-*s %s", w-2, "completions <shell>", "Generate shell completion scripts"))
 
 	var exLines []string
 	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint zellij-attach", "# attach to existing zellij session"))
 	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint sync", "# start ainstruct file watcher"))
+	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint sync pull", "# pull remote files into local config"))
+	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint sync push", "# push local files to remote"))
 	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint backup", "# create backup in /tmp/backup.tar.gz"))
 	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint help backup", "# see backup help"))
 	exLines = append(exLines, fmt.Sprintf("  %-*s %s", w-2, "kilo-entrypoint sync -h", "# see sync help"))
@@ -267,17 +268,20 @@ Start ainstruct file watcher and REST sync, or manage sync files.
 
 Commands:
   (no command)          Start the file watcher and sync loop
+  pull [flags]          Pull remote documents into local sync files
+  push [flags]          Push local sync files to remote documents
   ls                    List sync files with status
   rm <file>             Remove a specific sync file (local and remote)
 
 Options:
   -h, --help            Show this help message
 
-Use 'kilo-entrypoint sync ls -h' or 'kilo-entrypoint sync rm -h' for
-subcommand help.
+Use 'kilo-entrypoint sync <command> -h' for subcommand help.
 
 Examples:
   kilo-entrypoint sync                      # start watcher
+  kilo-entrypoint sync pull                 # pull remote files
+  kilo-entrypoint sync push                 # push local files
   kilo-entrypoint sync ls                   # list sync files
   kilo-entrypoint sync -h                   # show this help
 `
@@ -308,19 +312,37 @@ Examples:
   kilo-entrypoint sync rm ./docs/readme.md
   kilo-entrypoint sync rm -h                # show this help
 `
-	case "resync":
-		help = `Usage: kilo-entrypoint resync
+	case "sync pull":
+		help = `Usage: kilo-entrypoint sync pull [--delete|-D] [--yes|-y]
 
-Delete all remote documents and re-push every local sync file.
-
-Use this when the remote state is out of sync with the local files.
+Pull remote documents from the Ainstruct collection into local sync files.
 
 Options:
+  -D, --delete          Delete local sync files absent from the remote collection
+  -y, --yes             Skip confirmation when deleting files
   -h, --help            Show this help message
 
 Examples:
-  kilo-entrypoint resync
-  kilo-entrypoint resync -h
+  kilo-entrypoint sync pull                 # pull remote files, keep local-only files
+  kilo-entrypoint sync pull --delete        # also delete local-only files (prompts)
+  kilo-entrypoint sync pull -D -y           # same, without confirmation
+  kilo-entrypoint sync pull -h              # show this help
+`
+	case "sync push":
+		help = `Usage: kilo-entrypoint sync push [--delete|-D] [--yes|-y]
+
+Push local sync files to the Ainstruct collection.
+
+Options:
+  -D, --delete          Delete remote documents absent from local sync files
+  -y, --yes             Skip confirmation when deleting documents
+  -h, --help            Show this help message
+
+Examples:
+  kilo-entrypoint sync push                 # push local files, keep remote-only documents
+  kilo-entrypoint sync push --delete        # also delete remote-only documents (prompts)
+  kilo-entrypoint sync push -D -y           # same, without confirmation
+  kilo-entrypoint sync push -h              # show this help
 `
 	case "zellij-attach":
 		help = `Usage: kilo-entrypoint zellij-attach
@@ -490,18 +512,26 @@ func main() {
 				utils.LogError("[main] sync rm error: %v\n", err, utils.WithOutput())
 				os.Exit(1)
 			}
+		case "pull", "push":
+			flags, err := parseManualSyncFlags(parsed.args[1:])
+			if err != nil {
+				utils.LogError("[main] sync %s: %v\n", parsed.args[0], err, utils.WithOutput())
+				os.Exit(1)
+			}
+			s := NewSyncer()
+			if parsed.args[0] == "pull" {
+				err = s.pullManual(flags.deleteExtras, flags.yes, os.Stdin, os.Stdout)
+			} else {
+				err = s.pushManual(flags.deleteExtras, flags.yes, os.Stdin, os.Stdout)
+			}
+			if err != nil {
+				utils.LogError("[main] sync %s error: %v\n", parsed.args[0], err, utils.WithOutput())
+				os.Exit(1)
+			}
 		default:
 			utils.LogError("[main] unknown sync subcommand: %s\n", parsed.args[0], utils.WithOutput())
 			os.Exit(1)
 		}
-	case "resync":
-		s := NewSyncer()
-		if err := s.deleteAllDocuments(); err != nil {
-			utils.LogError("[main] resync error: %v\n", err, utils.WithOutput())
-			os.Exit(1)
-		}
-		s.pushAll()
-		utils.Log("[main] Resync complete.\n")
 	case "zellij-attach":
 		if err := runZellijAttach(); err != nil {
 			if errors.Is(err, errLoginCancelled) {
@@ -532,7 +562,7 @@ func commandWithSubcommand(command string, args []string) string {
 	}
 	switch command {
 	case "sync":
-		if args[0] == "ls" || args[0] == "rm" {
+		if args[0] == "ls" || args[0] == "rm" || args[0] == "pull" || args[0] == "push" {
 			return command + " " + args[0]
 		}
 	case "secrets":
