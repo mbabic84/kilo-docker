@@ -9,7 +9,7 @@ COPY pkg/ pkg/
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/kilo-entrypoint ./cmd/kilo-entrypoint
 
 # ── Builder: download Kilo binary ──
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS builder
 
 ARG KILO_VERSION=7.11.5
 
@@ -34,7 +34,7 @@ COPY lancedb/package.json lancedb/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 # ── Runtime: Debian with tools ──
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 ARG AINSTRUCT_BASE_URL=https://ainstruct-dev.kralicinora.cz
 
