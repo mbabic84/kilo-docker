@@ -1,3 +1,9 @@
+## [3.105.1](https://github.com/mbabic84/kilo-docker/compare/v3.105.0...v3.105.1) (2027-01-02)
+
+### Bug Fixes
+
+* **ci:** use GITHUB_TOKEN for Kilo version bump PRs ([aa7f74b](https://github.com/mbabic84/kilo-docker/commit/aa7f74bac98de0405041fe011a52a9f065a0c75a))
+
 ## [3.105.0](https://github.com/mbabic84/kilo-docker/compare/v3.104.0...v3.105.0) (2026-12-27)
 
 ### Features
