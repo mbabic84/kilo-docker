@@ -68,7 +68,7 @@ jobs:
         if: steps.compare.outputs.needs_update == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
-          token: ${{ secrets.PAT_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "feat: bump Kilo CLI to v${{ steps.latest.outputs.version }}"
           branch: chore/kilo-${{ steps.latest.outputs.version }}
           title: "feat: bump Kilo CLI to v${{ steps.latest.outputs.version }}"
